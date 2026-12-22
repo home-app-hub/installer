@@ -1,0 +1,20 @@
+configuration:
+  core_repo:
+    name: כתובת המאגר
+    description: להשאיר ריק, כי אחרי אישור ההרשמה היא מתקבלת לבד. ממלאים רק אם מי שהזמין אותך נתן כתובת (https://github.com/owner/repo)
+  git_token:
+    name: אסימון גישה
+    description: רק אם המאגר פרטי. לא נרשם ביומן.
+  house:
+    name: מזהה הבית
+    description: להשאיר ריק כדי להירשם מהתוסף. ממלאים רק אם מי שמפרסם את הגרסאות נתן מזהה.
+  report_webhook:
+    name: קוד הזמנה
+    description: מדביקים את כל השורה ששלח לך מי שהזמין אותך. נדרש להרשמה. לא נרשם ביומן.
+  signing_key:
+    name: מפתח החתימה של המפרסם
+    description: כבר ממולא. מותקנות רק גרסאות שנחתמו במפתח הזה. לא לשנות.
+  auto_update:
+    name: עדכון יומי אוטומטי
+  update_hour:
+    name: שעת העדכון היומי

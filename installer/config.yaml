@@ -1,0 +1,38 @@
+name: "אפליקציית הבית - התקנה"
+version: "1.14.0"
+slug: home_app_installer
+description: "מתקין ומעדכן את אפליקציית הבית, בלי מחשב ובלי קבצים"
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8099
+panel_admin: true
+panel_title: "התקנת האפליקציה"
+panel_icon: mdi:home-import-outline
+homeassistant_api: true
+hassio_api: true
+hassio_role: manager   # installs and updates the house's music add-on (local_song_downloader)
+apparmor: true
+map:
+  - type: homeassistant_config
+    read_only: false
+    path: /homeassistant
+  - type: addons
+    read_only: false
+options:
+  core_repo: ""
+  house: ""
+  signing_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAkRJtG8sQqCIG+QYTwo9mvkxYWPKU389fOi29nuzwm0"
+  auto_update: true
+  update_hour: 4
+schema:
+  core_repo: str?
+  git_token: password?
+  house: str?
+  report_webhook: password?
+  signing_key: str?
+  auto_update: bool
+  update_hour: int(0,23)

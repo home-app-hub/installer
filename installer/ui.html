@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>התקנת אפליקציית הבית</title>
+<style>
+:root{color-scheme:light dark;--bg:#f2f2f7;--card:#fff;--text:#1c1c1e;--soft:#6c6c70;--accent:#007aff;--bad:#d70015;--line:#e5e5ea}
+@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1c1c1e;--text:#f2f2f7;--soft:#98989f;--accent:#0a84ff;--bad:#ff453a;--line:#38383a}}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px}
+section{background:var(--card);border-radius:16px;padding:16px;margin-bottom:12px}
+h1{font-size:22px}h2{font-size:17px;margin:0 0 8px}
+input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;max-width:100%;box-sizing:border-box}
+input[type=text],select{width:100%;margin-bottom:8px}
+label{display:block;padding:4px 0}
+.person{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;padding:12px;width:100%;margin-bottom:8px;background:var(--accent);color:#fff}
+button.second{background:var(--line);color:var(--text)}
+button:disabled{opacity:.4}
+.bad{color:var(--bad)}.soft{color:var(--soft)}
+ul{padding-inline-start:20px;margin:4px 0}
+pre{white-space:pre-wrap;direction:rtl;font:inherit;margin:0}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>אפליקציית הבית</h1>
+<section id="notes" hidden></section>
+<form id="form" hidden>
+  <section><h2>שם הבית</h2><input type="text" id="name" required></section>
+  <section><h2>מי גר בבית</h2><p class="soft">מסמנים כל אדם. מנהל אחד בדיוק. לכל אדם משתמש ב-Home Assistant וטלפון.</p><div id="people"></div></section>
+  <section id="pagesBox"><h2>עמודים</h2><div id="pages"></div></section>
+  <section id="tracking" hidden><h2>מעקב</h2><p class="soft">העמוד והנתונים שלו גלויים רק לאדם שנבחר. בלי בחירה, עמוד המעקב לא מותקן.</p>
+    <label>בשביל מי <select id="trackWho"></select></label>
+    <label><input type="checkbox" id="trackCycle" checked> מעקב מחזור (רק לאשה)</label>
+    <label>יום הדימום שממנו אפשר הפסק טהרה <select id="trackBleed"><option>4</option><option selected>5</option><option>6</option><option>7</option></select></label>
+    <label>כדורים בחבילה <input type="number" id="trackPills" min="1" max="100" value="21"></label>
+    <label>חבילות בכל קנייה <input type="number" id="trackPacks" min="1" max="12" value="3"></label></section>
+  <button type="button" id="register" hidden>לשלוח בקשת הרשמה</button>
+  <button type="button" id="plan">מה יקרה (בלי לשנות כלום)</button>
+  <section id="result" hidden></section>
+  <button type="button" id="install" hidden>להתקין</button>
+  <button type="button" id="update" class="second" hidden>לבדוק עדכון עכשיו</button>
+</form>
+<section id="removeBox" hidden><details><summary>הסרת האפליקציה או התקנה מחדש</summary>
+  <p>מוסר כל מה שהאפליקציה הוסיפה: הקבצים, הדשבורדים, העזרים, ההרשאות והנתונים שנשמרו בה (פתקים, מעקב). המכשירים, האינטגרציות, החדרים והמשתמשים של Home Assistant נשארים. לפני ההסרה נעשה גיבוי מלא.</p>
+  <label>להקליד "להסיר" כדי לאשר <input type="text" id="confirm"></label>
+  <button type="button" id="uninstall" class="second" disabled>להסיר את האפליקציה</button>
+  <button type="button" id="reinstall" class="second" disabled>להסיר ולהתקין מחדש (לפי מה שמסומן למעלה)</button></details></section>
+<section id="progress" hidden><h2 id="progressTitle"></h2><pre id="log"></pre><p id="after" hidden>עכשיו פותחים את אפליקציית Home Assistant בכל טלפון ומתחברים, כל אחד עם המשתמש שלו.</p></section>
+</main>
+<script>
+const CLOSED = {rejected: 'בקשת ההרשמה נדחתה. אפשר לדבר עם מי ששלח לך את האפליקציה ולשלוח שוב.', expired: 'תוקף הבקשה פג בלי שאושרה. אפשר לשלוח שוב.', revoked: 'הגישה של הבית לאפליקציה בוטלה. מה שכבר מותקן ממשיך לעבוד.'};
+let PAGES = {}, OPT_IN = [], enroll = null;   // the page names come from pages.json, through /api/state
+const $ = id => document.getElementById(id);
+const make = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
+const list = items => make('ul', {}, ...items.map(t => make('li', {textContent: t})));
+
+async function call(path, body) {
+  const answer = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+  const data = await answer.json();
+  if (!answer.ok) throw new Error(data.error);
+  return data;
+}
+
+const SLOW_AFTER_MS = 15 * 60 * 1000;
+const GENERIC = 'משהו לא הצליח. אפשר לנסות שוב בעוד כמה דקות, ואם זה חוזר לדבר עם מי ששלח לך את האפליקציה.';
+const HEBREW = /^[\u0590-\u05FF]/;
+// a message in plain Hebrew is shown as it is; anything after it (a program's own words) is folded under "details"
+function friendly(raw) {
+  const text = String(raw && raw.message || raw), plain = text.split(/:\s(?=[A-Za-z\[{<\/])|\n/)[0];
+  const said = HEBREW.test(plain) ? plain : GENERIC;
+  const box = make('div', {className: 'bad'}, make('p', {textContent: said}));
+  if (said !== text) box.append(make('details', {}, make('summary', {textContent: 'פרטים'}), make('pre', {textContent: text})));
+  return box;
+}
+const complain = error => { $('notes').hidden = false; $('notes').replaceChildren(friendly(error)); $('notes').scrollIntoView({behavior: 'smooth'}); };
+
+function personRow(user, notify, saved) {
+  const before = saved && saved.people.find(p => p.haUser === user.id);
+  const on = make('input', {type: 'checkbox', checked: !!before});
+  const name = make('input', {type: 'text', value: before ? before.name : user.name || ''});
+  const phone = make('select', {}, make('option', {value: '', textContent: 'איזה טלפון?'}), ...notify.map(n => make('option', {value: n, textContent: n.replace('mobile_app_', '')})));
+  const role = make('select', {}, ...[['adult', 'מבוגר'], ['child', 'ילד'], ['guest', 'אורח'], ['admin', 'מנהל']].map(([value, textContent]) => make('option', {value, textContent})));
+  const gender = make('select', {}, make('option', {value: '', textContent: 'פנייה בלשון זכר'}), make('option', {value: '1', textContent: 'פנייה בלשון נקבה'}));
+  phone.value = before ? before.notify : '';
+  role.value = before ? before.role === 'admin' ? 'admin' : before.profile || 'adult' : user.is_owner ? 'admin' : 'adult';
+  gender.value = before && before.female ? '1' : '';
+  const details = make('div', {hidden: !before}, name, phone, role, gender);
+  on.onchange = () => { details.hidden = !on.checked; };
+  const row = make('div', {className: 'person'}, make('label', {}, on, ' ', user.name || user.username || user.id), details);
+  row.read = () => on.checked ? {haUser: user.id, name: name.value, notify: phone.value, role: role.value === 'admin' ? 'admin' : 'member', profile: role.value === 'admin' ? null : role.value, female: !!gender.value} : null;
+  return row;
+}
+
+const form = () => {
+  // a house that registers does not choose pages: the owner does
+  const pages = enroll ? [] : [...$('pages').querySelectorAll('input:checked')].map(i => i.value);
+  return {
+    name: $('name').value,
+    people: [...$('people').children].map(r => r.read()).filter(Boolean),
+    pages,
+    tracking: (enroll || pages.includes('tracking')) && $('trackWho').value ? {person: $('trackWho').value, cycle: $('trackCycle').checked, minBleedDay: +$('trackBleed').value,
+      pillsPerPack: +$('trackPills').value, packs: +$('trackPacks').value} : null
+  };
+};
+
+// who can be picked follows the people marked above; nobody is chosen until someone chooses
+function trackingChoices() {
+  const people = [...$('people').children].map(r => r.read()).filter(Boolean), who = $('trackWho'), chosen = who.value;
+  who.replaceChildren(make('option', {value: '', textContent: 'בלי מעקב'}), ...people.map(p => make('option', {value: p.haUser, textContent: p.name})));
+  who.value = people.some(p => p.haUser === chosen) ? chosen : '';
+  $('tracking').hidden = !(enroll || $('pages').querySelector('input[value=tracking]:checked'));
+}
+
+function restoreTracking(saved) {
+  const t = saved && saved.tracking;
+  trackingChoices();
+  if (!t) return;
+  const person = saved.people.find(p => p.id === t.person);
+  if (person) $('trackWho').value = person.haUser;
+  $('trackCycle').checked = t.cycle !== false;
+  $('trackBleed').value = t.minBleedDay || 5;
+  $('trackPills').value = t.pillsPerPack || 21;
+  $('trackPacks').value = t.packs || 3;
+}
+
+function show(report) {
+  const box = $('result');
+  box.hidden = false;
+  box.replaceChildren(make('h2', {textContent: report.ok ? 'זה מה שיקרה' : 'יש מה לתקן'}));
+  box.append(...report.problems.map(friendly));
+  if (report.ok) box.append(list(['גיבוי של ההגדרות', 'התקנת גרסה ' + report.version, 'עמודים: ' + report.pages.map(p => PAGES[p] || p).join(', '),
+    Object.keys(report.configuration_to_add).length ? 'הוספת כמה שורות ל-configuration.yaml (עם גיבוי ובדיקה)' : 'configuration.yaml כבר מוכן',
+    'הפעלה מחדש של Home Assistant']));
+  $('install').hidden = !report.ok;
+}
+
+async function follow() {
+  $('progress').hidden = false;
+  let lost = 0;   // since when Home Assistant does not answer (it restarts in the middle)
+  for (;;) {
+    try {
+      const now = await call('api/progress');
+      lost = 0;
+      const failed = now.status === 'failed', last = now.log[now.log.length - 1] || '';
+      $('log').replaceChildren(failed ? friendly(last) : document.createTextNode(now.log.join('\n')));
+      $('progressTitle').textContent = {running: 'עובד...', done: 'הסתיים', failed: 'לא הצליח'}[now.status] || '';
+      $('progressTitle').className = failed ? 'bad' : '';
+      $('after').hidden = now.status !== 'done';
+      if (now.status !== 'running') break;
+    } catch (error) {
+      lost = lost || Date.now();
+      $('progressTitle').textContent = Date.now() - lost > SLOW_AFTER_MS ? 'זה לוקח הרבה זמן. כדאי לבדוק שהמחשב של הבית דולק ומחובר לרשת.' : 'Home Assistant מופעל מחדש, ממתין...';
+    }
+    await new Promise(done => setTimeout(done, 2000));
+  }
+  for (const id of ['plan', 'install', 'update']) $(id).disabled = false;
+  if ($('form').hidden) load();   // opened in the middle of a job: the form was not read yet
+}
+
+async function start(path, body) {
+  for (const id of ['plan', 'install', 'update']) $(id).disabled = true;
+  try { await call(path, body); follow(); }
+  catch (error) { complain(error); for (const id of ['plan', 'install', 'update']) $(id).disabled = false; }
+}
+
+// an install that runs while the page is opened (or reopened) is followed from where it is
+async function resume() {
+  try { if ((await call('api/progress')).status === 'running') follow(); }
+  catch (error) { /* load() says what is wrong */ }
+}
+
+async function load() {
+  $('notes').hidden = false;
+  $('notes').textContent = 'בודק את הבית...';
+  let state;
+  try { state = await call('api/state'); }
+  catch (error) { complain(error); return; }
+  PAGES = state.names; OPT_IN = state.optIn; enroll = state.enroll;
+  const before = state.saved || (enroll && enroll.form);
+  const notes = [...state.problems, ...state.warnings];
+  $('notes').hidden = !notes.length;
+  $('notes').replaceChildren(make('h2', {textContent: 'לפני שמתקינים'}), ...state.problems.map(friendly), list(state.warnings));
+  $('name').value = before ? before.name : '';
+  $('people').replaceChildren(...state.users.map(u => personRow(u, state.notify, before)));
+  const wanted = state.saved && state.saved.pages;
+  const partial = state.partial || {};
+  const offered = state.pages.map(p => make('label', {}, make('input', {type: 'checkbox', value: p, checked: wanted ? wanted.includes(p) : !OPT_IN.includes(p)}), ' ', PAGES[p] || p,
+    make('span', {className: 'soft', textContent: partial[p] ? ' (' + partial[p] + ')' : ''})));
+  const missing = Object.entries(state.left_out).map(([p, why]) => make('label', {className: 'soft'}, make('input', {type: 'checkbox', disabled: true}), ' ', (PAGES[p] || p) + ' - ' + why.join(', ')));
+  $('pages').replaceChildren(...offered, ...missing);
+  restoreTracking(before);
+  if (enroll) enrollment(state);
+  $('form').hidden = false;
+  $('update').hidden = !state.saved;
+  $('removeBox').hidden = !state.installed;
+}
+
+// a house that registers: first the request, then (once approved) it installs by itself; the pages are not chosen here
+function enrollment(state) {
+  const waiting = !enroll.approved && !state.saved;
+  $('pagesBox').hidden = true;
+  const closed = CLOSED[enroll.state];   // the owner's answer: the request can be sent again
+  $('register').hidden = !(waiting || closed);
+  $('plan').hidden = waiting;
+  const text = closed ? closed : enroll.state === 'approved' && waiting ? 'הבקשה אושרה. ההתקנה תתחיל לבד תוך כמה דקות.'
+    : enroll.state === 'pending' ? 'הבקשה נשלחה ומחכה לאישור. אחרי האישור ההתקנה מתבצעת לבד.' : !waiting ? (state.saved ? 'את העמודים קובע מי שמפרסם את הגרסאות.' : 'הבקשה אושרה. ההתקנה תתחיל לבד תוך כמה דקות.')
+    : enroll.form ? 'הבקשה נשלחה ומחכה לאישור. אחרי האישור ההתקנה מתבצעת לבד.' : 'ממלאים מי גר בבית ושולחים בקשת הרשמה.';
+  $('notes').hidden = false;
+  if (!state.problems.length && !state.warnings.length) $('notes').replaceChildren();
+  $('notes').append(make('p', {textContent: text}));
+  if (!state.saved) $('notes').append(make('p', {textContent: 'קוד האישור של הבית: ' + enroll.code + '. לתת אותו למי ששלח לך את האפליקציה: בלעדיו אי אפשר לאשר, וכך ידוע שהבקשה שהגיעה היא שלך.'}));
+}
+
+$('register').onclick = async () => {
+  $('register').disabled = true;
+  try { await call('api/register', form()); await load(); }
+  catch (error) { complain(error); }
+  $('register').disabled = false;
+};
+$('plan').onclick = async () => {
+  $('plan').disabled = true;
+  try { show(await call('api/plan', form())); }
+  catch (error) { show({ok: false, problems: [error.message]}); }
+  $('plan').disabled = false;
+};
+$('form').oninput = () => { trackingChoices(); $('install').hidden = true; $('result').hidden = true; };
+$('form').onsubmit = event => event.preventDefault();
+$('install').onclick = () => start('api/install', form());
+$('update').onclick = () => start('api/update', {});
+$('confirm').oninput = () => { for (const id of ['uninstall', 'reinstall']) $(id).disabled = $('confirm').value.trim() !== 'להסיר'; };
+$('uninstall').onclick = () => start('api/uninstall', {confirm: $('confirm').value.trim()});
+$('reinstall').onclick = () => start('api/uninstall', {confirm: $('confirm').value.trim(), reinstall: form()});
+resume();
+load();
+</script>
+</body>
+</html>
