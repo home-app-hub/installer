@@ -1,5 +1,5 @@
 name: "אפליקציית הבית - התקנה"
-version: "1.14.0.1"
+version: "1.14.0.2"
 slug: home_app_installer
 description: "מתקין ומעדכן את אפליקציית הבית, בלי מחשב ובלי קבצים"
 arch:
@@ -25,6 +25,7 @@ map:
 options:
   core_repo: ""
   house: ""
+  report_webhook: ""   # the invitation line; a default so that the field shows without opening the optional settings
   signing_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAkRJtG8sQqCIG+QYTwo9mvkxYWPKU389fOi29nuzwm0"
   auto_update: true
   update_hour: 4

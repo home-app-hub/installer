@@ -625,7 +625,7 @@ class Installer:
         """keeps who lives here on this machine, and sends the owner only the house's random id, its name and the pages there are"""
         hook = self.options.get('report_webhook')
         if not self.enrolling() or not hook:
-            raise Problem('כדי להירשם: למלא "כתובת הדיווח" ולהשאיר את "מזהה הבית" ריק')
+            raise Problem('כדי להירשם: להדביק את "קוד הזמנה" בלשונית תצורה של התוסף, לשמור ולהפעיל מחדש. "מזהה הבית" נשאר ריק')
         people = form.get('people') or []
         if sum(p.get('role') == 'admin' for p in people) != 1 or not all(p.get('name') and p.get('notify') for p in people):
             raise Problem('מסמנים מי גר בבית: לכל אדם שם וטלפון, ומנהל אחד בדיוק')
@@ -638,7 +638,7 @@ class Installer:
             urllib.request.urlopen(urllib.request.Request(hook, json.dumps(body, ensure_ascii=False).encode('utf-8'),
                                                           {'Content-Type': 'application/json', 'User-Agent': 'home-app-core-update'}), timeout=20).read()
         except (OSError, ValueError) as error:
-            raise Problem(self.redact('הבקשה לא נשלחה, לבדוק את כתובת הדיווח: %s' % error))
+            raise Problem(self.redact('הבקשה לא נשלחה, לבדוק את קוד ההזמנה: %s' % error))
         return {'sent': True, 'code': self.approval_code()}
 
     def app_kind(self):
