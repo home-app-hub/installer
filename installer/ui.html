@@ -201,18 +201,18 @@ async function load() {
 
 // a house that registers: first the request, then (once approved) it installs by itself; the pages are not chosen here
 function enrollment(state) {
-  const waiting = !enroll.approved && !state.saved;
+  const waiting = !enroll.approved;   // settings left by an older install are not an approval
   $('pagesBox').hidden = true;
   const closed = CLOSED[enroll.state];   // the owner's answer: the request can be sent again
   $('register').hidden = !(waiting || closed);
   $('plan').hidden = waiting;
   const text = closed ? closed : enroll.state === 'approved' && waiting ? 'הבקשה אושרה. ההתקנה תתחיל לבד תוך כמה דקות.'
-    : enroll.state === 'pending' ? 'הבקשה נשלחה ומחכה לאישור. אחרי האישור ההתקנה מתבצעת לבד.' : !waiting ? (state.saved ? 'את העמודים קובע מי שמפרסם את הגרסאות.' : 'הבקשה אושרה. ההתקנה תתחיל לבד תוך כמה דקות.')
+    : enroll.state === 'pending' ? 'הבקשה נשלחה ומחכה לאישור. אחרי האישור ההתקנה מתבצעת לבד.' : !waiting ? (state.installed === 'addon' ? 'את העמודים קובע מי שמפרסם את הגרסאות.' : state.saved ? 'הבקשה אושרה. יש כאן התקנה קודמת: בתחתית העמוד בוחרים "הסרה או התקנה מחדש".' : 'הבקשה אושרה. ההתקנה תתחיל לבד תוך כמה דקות.')
     : enroll.form ? 'הבקשה נשלחה ומחכה לאישור. אחרי האישור ההתקנה מתבצעת לבד.' : 'ממלאים מי גר בבית ושולחים בקשת הרשמה.';
   $('notes').hidden = false;
   if (!state.problems.length && !state.warnings.length) $('notes').replaceChildren();
   $('notes').append(make('p', {textContent: text}));
-  if (!state.saved) $('notes').append(make('p', {textContent: 'קוד האישור של הבית: ' + enroll.code + '. לתת אותו למי ששלח לך את האפליקציה: בלעדיו אי אפשר לאשר, וכך ידוע שהבקשה שהגיעה היא שלך.'}));
+  if (waiting) $('notes').append(make('p', {textContent: 'קוד האישור של הבית: ' + enroll.code + '. לתת אותו למי ששלח לך את האפליקציה: בלעדיו אי אפשר לאשר, וכך ידוע שהבקשה שהגיעה היא שלך.'}));
 }
 
 $('register').onclick = async () => {
