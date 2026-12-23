@@ -72,6 +72,8 @@ ACCESS_DENIED = ('Permission denied (publickey)', 'Repository not found')   # wh
 STATUS_PATH = '/api/app_access/house_status'   # on the owner's Home Assistant (the address of the report webhook)
 STATES = ('pending', 'approved', 'rejected', 'expired', 'revoked', 'unknown')
 BACKUP_COPIES = 3   # as www/backup.html turns the automatic backup on
+OWN_BACKUP = re.compile(r'^before-home-app(-update)?-\d{4}-\d{2}-\d{2}-\d{4}$')   # the backups made before an install or update, and no other
+KEPT_OWN_BACKUPS = 3
 PAGE_NAMES = Path(__file__).resolve().parent / 'pages.json'   # {"names": {page: Hebrew name}, "optIn": [pages offered unchecked]}
 PAGE_ID = re.compile(r'^[a-z0-9-]{1,40}$')
 UNINSTALL_WORD = 'להסיר'   # typed by the owner before anything is removed
@@ -101,6 +103,10 @@ class Problem(Exception):
 
 class Waiting(Problem):
     """nothing is wrong: the owner has not approved yet"""
+
+
+class PlanFailed(Problem):
+    """the install could not start: nothing in the house was changed"""
 
 
 class HaApi:
@@ -997,10 +1003,21 @@ class Installer:
         report['ok'] = not report['problems']
         return dict(report, version=version)
 
+    def added_people(self):
+        """the logins of the people added in the app (permissions page): they are not in the brief, and it is that page that manages them"""
+        config, access, gateway = self.house / 'www' / 'house' / 'config.js', self.house / 'app_access_policy.json', self.house / GATEWAY_DIR / 'policy.py'
+        if not all(p.is_file() for p in (config, access, gateway)):
+            return []
+        policy = load_module(gateway)
+        rules = json.loads(access.read_text(encoding='utf-8')).get('access') or {}
+        known = {p['haUser'] for p in (self.saved_brief() or {}).get('people', [])}
+        return [p['haUser'] for p in policy.people(policy.parse_house(config.read_text(encoding='utf-8')))
+                if p.get('haUser') not in known | {None} and (rules.get(p['id']) or {}).get('managed')]
+
     def overview(self):
         """everything the first screen needs, and what is missing before anything can be installed"""
         export = read_export(self.api)
-        result = {'installed': self.app_kind(), 'users': export['users'], 'notify': export['notify_services'], 'saved': self.saved_brief(), 'problems': [], 'warnings': [], 'pages': [], 'left_out': {}, 'partial': {}, 'skipped': {}, 'version': ''}
+        result = {'installed': self.app_kind(), 'users': export['users'], 'notify': export['notify_services'], 'saved': self.saved_brief(), 'added': self.added_people(), 'problems': [], 'warnings': [], 'pages': [], 'left_out': {}, 'partial': {}, 'skipped': {}, 'version': ''}
         if not export['notify_services']:
             result['problems'].append('אין אף טלפון: מתקינים את אפליקציית Home Assistant בכל טלפון ומתחברים')
         if not export['areas']:
@@ -1074,6 +1091,16 @@ class Installer:
         self.say('יוצר גיבוי מלא של ההגדרות (זה יכול לקחת כמה דקות)')
         self.api.service('hassio', 'backup_partial', {'name': '%s-%s' % (label, time.strftime('%Y-%m-%d-%H%M')), 'homeassistant': True,
                                                       'homeassistant_exclude_database': True}, BACKUP_TIMEOUT)
+        self.prune_backups()
+
+    def prune_backups(self):
+        """keeps the last few backups this add-on made before its changes: the house's own retention never removes them. Never fails an install"""
+        try:
+            mine = sorted((b for b in self.api.ws('backup/info')['backups'] if OWN_BACKUP.match(b['name'])), key=lambda b: b['date'])
+            for old in mine[:-KEPT_OWN_BACKUPS]:
+                self.api.ws('backup/delete', backup_id=old['backup_id'])
+        except Exception as error:
+            self.say('גיבויים ישנים לא נמחקו: %s' % self.redact(str(error)))
 
     def gateway_problem(self):
         """None when the permissions gateway proved, since the last restart, that it refuses what it must"""
@@ -1192,9 +1219,14 @@ class Installer:
             raise Problem('שבת או חג: לא מתקינים עכשיו')
         export = read_export(self.api)
         self.say('בודק את התכנית')
-        report = self.plan(form)
-        if not report['ok']:
-            raise Problem('יש בעיות בתכנית: ' + '; '.join(report['problems']))
+        try:
+            report = self.plan(form)
+            if not report['ok']:
+                raise Problem('יש בעיות בתכנית: ' + '; '.join(report['problems']))
+        except Waiting:
+            raise
+        except Problem as error:
+            raise PlanFailed(str(error))
         brief = make_brief(self.approved_form(form), export, self.saved_brief())
         self.backup('before-home-app')
         folder, version = self.core_folder()
@@ -1318,7 +1350,21 @@ class Installer:
         failed = self.data / 'failed-install'
         if failed.is_file() and failed.read_text(encoding='utf-8') == self.attempt(version):
             raise Waiting('ההתקנה נכשלה. אפשר לנסות שוב מהמסך')   # shown on the screen, not notified again
-        return self.install(self.enrollment())
+        try:
+            return self.install(self.enrollment())
+        except PlanFailed as failure:   # tried again every few minutes, since the family may fix it: the owner hears of each reason once
+            self.tell_owner_once(version, str(failure))
+            raise
+
+    def tell_owner_once(self, version, reason):
+        """an automatic install that could not start has nobody watching the screen: the owner's fleet page is told"""
+        told, what = self.data / 'told-failure', json.dumps([version, reason], ensure_ascii=False)
+        if told.is_file() and told.read_text(encoding='utf-8') == what:
+            return
+        sent = self.updater.report(self.settings(), {'status': 'failed', 'installed': '', 'before': '', 'approved': version,
+                                                     'reason': self.redact(reason)[:300], 'message': 'ההתקנה האוטומטית לא התחילה'})
+        if 'webhook' in sent:
+            replace_file(told, what.encode('utf-8'))
 
     def update_core(self, folder):
         """update_core.py auto: installs the pinned version if it is newer and reports to the owner"""

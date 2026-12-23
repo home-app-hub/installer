@@ -196,7 +196,13 @@ const choice = (label, options) => {
   return node;
 };
 
-function personRow(user, notify, saved) {
+function personRow(user, notify, saved, added) {
+  if (added.includes(user.id)) {   // added in the app: marking him here would make a second person of the same login
+    const row = make('div', {className: 'person'}, make('label', {className: 'check'}, make('input', {type: 'checkbox', checked: true, disabled: true}),
+      make('span', {textContent: user.name || user.username || user.id}, make('span', {className: 'soft', textContent: ' - נוסף באפליקציה, מנוהל בעמוד ההרשאות'}))));
+    row.read = () => null;
+    return row;
+  }
   const before = saved && saved.people.find(p => p.haUser === user.id);
   const on = make('input', {type: 'checkbox', checked: !!before});
   const name = make('input', {type: 'text', value: before ? before.name : user.name || ''});
@@ -363,6 +369,9 @@ function render(state, finished) {
     step('שליחה');
     hero(closed[0], para(closed[1]));
     $('register').textContent = 'לשלוח שוב';
+  } else if (installed && !approved && !enroll.form && enroll.state !== 'pending') {   // the add-on was installed again: it is a new house to the owner
+    step('שליחה');
+    hero('התוסף הותקן מחדש', para('האפליקציה נשארה בבית. כדי להמשיך לקבל עדכונים בודקים את הפרטים ושולחים בקשת הרשמה, עם קוד הזמנה חדש.'));
   } else if (installed) {
     step('סיום');
     fold = 'closed';
@@ -423,7 +432,7 @@ async function copyCode(from) {
 function fill(state) {
   const before = state.saved || (enroll && enroll.form);
   $('name').value = before ? before.name : '';
-  $('people').replaceChildren(...state.users.map(u => personRow(u, state.notify, before)));
+  $('people').replaceChildren(...state.users.map(u => personRow(u, state.notify, before, state.added || [])));
   const wanted = state.saved && state.saved.pages, partial = state.partial || {};
   const box = (props, text, note) => make('label', {className: 'check'}, make('input', {type: 'checkbox', ...props}), make('span', {textContent: text}, make('span', {className: 'soft', textContent: note})));
   const offered = state.pages.map(p => box({value: p, checked: wanted ? wanted.includes(p) : !OPT_IN.includes(p)}, PAGES[p] || p, partial[p] ? ' (' + partial[p] + ')' : ''));
