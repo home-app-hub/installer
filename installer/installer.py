@@ -30,6 +30,7 @@ DATA_DIR = '/data'
 ADDONS_DIR = '/addons'   # where Supervisor builds local add-ons from
 MUSIC_ADDON = 'local_song_downloader'
 MUSIC_SOURCE = 'addons/song_downloader'
+ADDON_PAGES = ('media', 'messages')   # the music page plays through the add-on; the rules of the messages page are kept and run by it
 MUSIC_NOT_NEEDED = ('tests', 'README.md', 'deploy.py', '__pycache__')
 # Music Assistant takes a provider's kind in an address, so no house needs to look up its provider's own id
 MUSIC_OPTIONS = {'limit_gb': 1, 'min_free_gb': 1.5, 'bitrate_kbps': 64, 'radio_cap_mb': 300, 'ma_provider': 'filesystem_local'}
@@ -49,6 +50,8 @@ JEWISH_PAGES = ('home', 'shabbat', 'special-day', 'remember', 'schedule', 'tradi
 SNAPSHOT_ROOTS = ('configuration.yaml', 'app_access_policy.json', '.core-files.json', '.core-update', 'www', 'scripts', 'themes', 'blueprints', 'custom_templates', 'tools', 'ha',
                   'addons', GATEWAY_DIR, 'dashboard', 'packages', 'private/setup', 'private/report.json', 'private/house_location.json', 'CLAUDE.md', '.claude/settings.json')
 HEALTH_TIMEOUT = 600
+REGISTER_WAIT = 10   # seconds the owner's side has to file a request before it counts as dropped
+PAUSE_AWAITING, PAUSE = 30, 600   # between rounds of the schedule
 HEALTH_PAUSE = 10
 HEALTH_SETTLE = 30   # a healthy answer is asked again after this: the gateway tests itself only once Home Assistant is up
 IN_PROGRESS = 'in-progress.json'   # in the snapshot folder while a change is being made; found at start, the change was cut in the middle
@@ -77,6 +80,19 @@ APP_PATHS = ('app_access_policy.json', '.core-files.json', '.core-update', '.cor
              'dashboard/home.yaml', 'dashboard/views-home')
 APP_PACKAGES = re.compile(r'packages/(app_[a-z0-9_]+|house_app|house_pages|house_dashboards|house_tracking_[a-z0-9]+)\.yaml')
 HELPER_DOMAINS = ('input_boolean', 'input_number', 'input_text', 'input_datetime', 'input_select', 'input_button', 'counter', 'timer', 'script')
+
+
+# the topics the automations page groups by (Home Assistant categories): name -> (icon, the ids of the app's automations in it)
+AUTOMATION_TOPICS = {
+    'ביטחון ואזעקות': ('mdi:shield-alert', ('house_alarm_started', 'house_alarm_ended', 'house_alarm_new_day')),
+    'שבת וחגים': ('mdi:candle', ('shabbat_clock_engine', 'shabbat_clock_reconcile', 'shabbat_clock_disable_motzei', 'house_melacha_flag')),
+    'כדור': ('mdi:pill', ('medication_reset_daily', 'medication_mark_shabbat', 'medication_mark_late')),
+    'מחזור וטהרה': ('mdi:calendar-heart', ('cycle_refresh', 'cycle_sync_helpers')),
+    'תזכורות והודעות': ('mdi:bell-ring', ('maintenance_reminders', 'maintenance_notification_action', 'notification_action_marks_read', 'remember_generic_reminders',
+                                          'remember_generic_action', 'schedule_reminders', 'schedule_action')),
+    'טלפונים וסוללות': ('mdi:cellphone-charging', ('house_low_battery',)),
+    'מערכת ותקינות': ('mdi:server', ('house_device_unavailable', 'house_backup_old')),
+}
 
 
 class Problem(Exception):
@@ -159,7 +175,7 @@ class HaApi:
 # ---------- what the house has ----------
 
 def read_export(api):
-    """the same shape a house's bot writes (docs/ABBA-BOT.md), from the registries"""
+    """the same shape a house's bot writes, from the registries"""
     devices = {d['id']: d for d in api.ws('config/device_registry/list')}
     entities = []
     for e in api.ws('config/entity_registry/list'):
@@ -476,8 +492,25 @@ def defined_by(path):
 
 # ---------- the installer ----------
 
+def check_sequence(data, approved_json):
+    """Every signature of the approvals carries a higher number (publish_core.sign_approvals): an older signed list put back is refused."""
+    try:
+        number = int(json.loads(approved_json or '{}').get('seq', 0))
+    except (ValueError, TypeError, AttributeError):
+        number = 0
+    file = Path(data) / 'approval-seq'
+    highest = int(file.read_text(encoding='utf-8').strip() or 0) if file.is_file() else 0
+    if number < highest:
+        raise Problem('רשימת הגרסאות המאושרות ישנה מזו שכבר ראינו, לא מתקינים ממנה')
+    if number > highest:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(str(number), encoding='utf-8')
+
+
 class Installer:
     health_timeout = HEALTH_TIMEOUT
+    register_wait = REGISTER_WAIT
+    awaiting = False   # registered and not approved yet: asked often, so that an approval starts the install at once
     health_settle = HEALTH_SETTLE
     restarted_at = None   # a gateway report from before it says nothing about what runs now
 
@@ -487,6 +520,7 @@ class Installer:
         self.addons = ADDONS_DIR
         self.check_command = check_command or '%s %s check' % (shlex.quote(sys.executable), shlex.quote(str(Path(__file__).resolve())))
         self.lock = threading.Lock()
+        self.wake = threading.Event()   # ends the schedule's sleep
         self.log, self.status = [], 'idle'
         self.pin = None   # the version chosen and checked by core_folder
         self.updater = None   # tools/update_core.py of that version
@@ -639,7 +673,23 @@ class Installer:
                                                           {'Content-Type': 'application/json', 'User-Agent': 'home-app-core-update'}), timeout=20).read()
         except (OSError, ValueError) as error:
             raise Problem(self.redact('הבקשה לא נשלחה, לבדוק את קוד ההזמנה: %s' % error))
+        deadline = time.monotonic() + self.register_wait
+        while self.request_state() == 'unknown':   # a webhook answers 200 also to a request it drops
+            if time.monotonic() >= deadline:
+                (self.data / 'enroll.json').unlink(missing_ok=True)
+                raise Problem('הבקשה לא התקבלה: קוד ההזמנה לא תקף (פג, שומש או הועתק חלקית). לבקש קוד חדש, להדביק בתצורת התוסף ולהפעיל מחדש')
+            time.sleep(1)
+        self.awaiting = True
+        self.wake.set()
         return {'sent': True, 'code': self.approval_code()}
+
+    def pause(self):
+        """how long the schedule sleeps: short only while a sent request can still be approved"""
+        try:
+            short = self.awaiting and self.waiting_to_install() and self.request_state() in ('pending', 'approved')
+        except Exception:   # a file that cannot be read must not end the updates
+            short = False
+        return PAUSE_AWAITING if short else PAUSE
 
     def app_kind(self):
         """'addon' when this add-on can rebuild it, 'old' for an app put in the house another way (copied, or by tools/update_core.py), None when there is none"""
@@ -672,6 +722,10 @@ class Installer:
             raise Problem('האפליקציה לא מותקנת בבית הזה')
         if self.api.state(SHABBAT) == 'on':
             raise Problem('שבת או חג: לא מסירים עכשיו')
+        if form:
+            report = self.plan(form)
+            if not report['ok']:
+                raise Problem('לא הוסר כלום, כי ההתקנה מחדש לא תצליח: ' + '; '.join(report['problems']))
         names = self.app_files()
         ids, unique = set(), set()
         for name in names:
@@ -815,6 +869,7 @@ class Installer:
             return
         if not self.signed_by_publisher(json.dumps(content).encode('utf-8'), read('APPROVED.sig') or '', APPROVAL_NAMESPACE):
             raise Problem('רשימת הגרסאות המאושרות לא חתומה כמו שצריך, לא מתקינים ממנה')
+        check_sequence(self.data, content[1])
 
     def plain_source(self):
         """a folder that is no repository (the tests)"""
@@ -945,28 +1000,52 @@ class Installer:
     def overview(self):
         """everything the first screen needs, and what is missing before anything can be installed"""
         export = read_export(self.api)
-        result = {'installed': self.app_kind(), 'users': export['users'], 'notify': export['notify_services'], 'saved': self.saved_brief(), 'problems': [], 'warnings': [], 'pages': [], 'left_out': {}, 'partial': {}, 'version': ''}
+        result = {'installed': self.app_kind(), 'users': export['users'], 'notify': export['notify_services'], 'saved': self.saved_brief(), 'problems': [], 'warnings': [], 'pages': [], 'left_out': {}, 'partial': {}, 'skipped': {}, 'version': ''}
         if not export['notify_services']:
             result['problems'].append('אין אף טלפון: מתקינים את אפליקציית Home Assistant בכל טלפון ומתחברים')
         if not export['areas']:
             result['problems'].append('אין חדרים: מוסיפים ב-Home Assistant תחת הגדרות, אזורים')
+        loose = [e['name'] or e['entity_id'] for e in export['entities']
+                 if e['entity_id'].startswith('light.') and not (e['area_id'] or e['disabled_by'] or e['hidden_by'])]
+        if loose:
+            result['problems'].append('אורות בלי חדר (משייכים ב-Home Assistant, תחת הגדרות, אזורים): ' + ', '.join(loose[:5]) + (' ועוד %d' % (len(loose) - 5) if len(loose) > 5 else ''))
         if not any(e['platform'] == 'jewish_calendar' for e in export['entities']):
             result['warnings'].append(calendar_warning())
         result.update(json.loads(PAGE_NAMES.read_text(encoding='utf-8')), enroll=None)
+        result['removed'] = not result['installed'] and (self.data / 'uninstalled').is_file()
         if self.enrolling():
-            result['enroll'] = {'code': self.approval_code(), 'form': self.enrollment(), 'approved': False, 'state': self.request_state()}
+            result['enroll'] = {'code': self.approval_code(), 'form': self.enrollment(), 'approved': False, 'state': self.request_state(),
+                                'invited': bool(self.options.get('report_webhook'))}
         try:
             folder, result['version'] = self.core_folder()
             if result['enroll']:
                 result['enroll']['approved'] = True
             everyone = self.plan_on_copy(folder, {'name': '', 'people': []}, export)
             result['pages'], result['left_out'], result['partial'] = everyone.get('pages', []), everyone.get('left_out', {}), everyone.get('partial', {})
+            if result['installed']:
+                result['skipped'] = self.skipped_pages(result['left_out'], result['saved'])
         except Waiting as waiting:
             if not result['enroll']:
                 result['problems'].append(str(waiting))
         except Problem as error:
             result['problems'].append(str(error))
         return result
+
+    def skipped_pages(self, left_out, brief):
+        """{page name: why} for the pages approved for this house that it did not get"""
+        approved = self.wanted_pages or (brief or {}).get('pages') or []
+        why = {page: ', '.join(left_out[page]) for page in approved if left_out.get(page)}
+        if 'tracking' in approved and 'pages' in (brief or {}) and 'tracking' not in brief['pages']:
+            why.setdefault('tracking', 'לא נבחר למי לעקוב')
+        names = json.loads(PAGE_NAMES.read_text(encoding='utf-8'))['names']
+        return {names.get(page, page): reason for page, reason in why.items()}
+
+    def tell_skipped(self, skipped, version):
+        """says on the screen, and to the owner's fleet page, which approved pages are not in the house ('' clears what was said before)"""
+        text = '; '.join('%s: %s' % item for item in skipped.items())
+        if text:
+            self.say('עמודים שאושרו ולא נכנסו. ' + text)
+        self.updater.report(self.settings(), {'status': 'current', 'installed': version, 'left_out': text})
 
     def new_configuration(self, needed):
         """-> (configuration.yaml as it is, as it should be), both bytes"""
@@ -1109,6 +1188,8 @@ class Installer:
         snapshot.succeeded()
 
     def install(self, form):
+        if self.api.state(SHABBAT) == 'on':
+            raise Problem('שבת או חג: לא מתקינים עכשיו')
         export = read_export(self.api)
         self.say('בודק את התכנית')
         report = self.plan(form)
@@ -1141,8 +1222,10 @@ class Installer:
         self.keep_export()
         (self.data / 'installed-here').write_text(version, encoding='utf-8')
         (self.data / 'uninstalled').unlink(missing_ok=True)
+        self.categorize()
         self.music_addon()
         self.automatic_backup()
+        self.tell_skipped(self.skipped_pages(report.get('left_out', {}), brief), version)
         self.say('הותקן. אפשר לפתוח את הדשבורד מהתפריט של Home Assistant')
 
     def built_pages(self):
@@ -1158,9 +1241,9 @@ class Installer:
             self.say('רשימת המכשירים לא נשמרה מחדש: %s' % error)
 
     def music_addon(self):
-        """the music page plays through a local add-on: put it where Supervisor builds from and install or update it. A failure never undoes the app: the owner is told"""
+        """the music page and the rules of the messages page run on a local add-on: put it where Supervisor builds from and install or update it. A failure never undoes the app: the owner is told"""
         source, addons = self.house / MUSIC_SOURCE, Path(self.addons)
-        if 'media' not in self.built_pages() or not source.is_dir() or not addons.is_dir():
+        if not set(ADDON_PAGES) & set(self.built_pages()) or not source.is_dir() or not addons.is_dir():
             return
         try:
             shutil.copytree(source, addons / source.name, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*MUSIC_NOT_NEEDED))
@@ -1189,6 +1272,21 @@ class Installer:
         shutil.rmtree(folder, ignore_errors=True)
         self.api.http('POST', '/store/reload', timeout=RESTART_TIMEOUT)
 
+    def categorize(self):
+        """files the app's automations under their topics; one already filed stays where the house put it. Never fails an install"""
+        try:
+            topics = {c['name']: c['category_id'] for c in self.api.ws('config/category_registry/list', scope='automation')}
+            topic_of = {ident: (name, icon) for name, (icon, ids) in AUTOMATION_TOPICS.items() for ident in ids}
+            for entry in self.api.ws('config/entity_registry/list'):
+                if entry.get('platform') != 'automation' or entry.get('unique_id') not in topic_of or (entry.get('categories') or {}).get('automation'):
+                    continue
+                name, icon = topic_of[entry['unique_id']]
+                if name not in topics:
+                    topics[name] = self.api.ws('config/category_registry/create', scope='automation', name=name, icon=icon)['category_id']
+                self.api.ws('config/entity_registry/update', entity_id=entry['entity_id'], categories={'automation': topics[name]})
+        except Exception as error:   # the automations work without a topic
+            self.say('האוטומציות לא סודרו לפי נושאים: %s' % self.redact(str(error)))
+
     def automatic_backup(self):
         """a nightly backup, unless the house already has its own setting; the same setting the backup page makes. Never fails an install"""
         try:
@@ -1211,13 +1309,15 @@ class Installer:
         """once the owner approved a house that registered, it installs by itself"""
         if self.api.state(SHABBAT) == 'on':
             return self.say('שבת או חג: לא מתקינים')
+        self.awaiting = False
         try:
             _, version = self.core_folder()
         except Waiting as waiting:
+            self.awaiting = True
             return self.say(str(waiting))
         failed = self.data / 'failed-install'
         if failed.is_file() and failed.read_text(encoding='utf-8') == self.attempt(version):
-            return self.say('ההתקנה נכשלה. אפשר לנסות שוב מהמסך')
+            raise Waiting('ההתקנה נכשלה. אפשר לנסות שוב מהמסך')   # shown on the screen, not notified again
         return self.install(self.enrollment())
 
     def update_core(self, folder):
@@ -1239,7 +1339,7 @@ class Installer:
         """the daily update: the approved version and the rooms and devices the house has now, then what only an add-on can do (configuration lines, restart, health)"""
         if not self.saved_brief():
             return self.say('עוד לא הותקן, אין מה לעדכן')
-        if automatic and self.api.state(SHABBAT) == 'on':   # an update restarts the house: never by itself on Shabbat or a holiday
+        if self.api.state(SHABBAT) == 'on':   # an update restarts the house: never on Shabbat or a holiday
             return self.say('שבת או חג: לא מעדכנים')
         failed = self.data / 'failed-version'
         folder, version = self.core_folder(skip=failed.read_text(encoding='utf-8') if automatic and failed.is_file() else None)
@@ -1285,6 +1385,7 @@ class Installer:
 
         try:
             self.guarded(change)
+            self.categorize()   # a new version may bring new automations
         except Problem:
             if newer:   # not tried again by itself until another version is approved
                 failed.write_text(version, encoding='utf-8')

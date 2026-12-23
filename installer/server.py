@@ -14,7 +14,6 @@ INGRESS_ADDRESS = '172.30.32.2'   # the Supervisor's ingress gateway, the only c
 BUSY_WAIT = 120   # reading the core waits for another reading of it, never for an install
 PAGE = Path(__file__).resolve().parent / 'ui.html'
 MAX_BODY = 100_000
-SCHEDULE_SECONDS = 600
 
 
 class Busy(Exception):
@@ -122,7 +121,8 @@ def schedule(installer):
                 last_day = now.tm_yday
         except Exception as error:   # a file that cannot be read must not end the updates
             print(installer.redact('%s: %s' % (type(error).__name__, error)), flush=True)
-        time.sleep(SCHEDULE_SECONDS)
+        installer.wake.wait(installer.pause())
+        installer.wake.clear()
 
 
 def main():
