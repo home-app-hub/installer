@@ -60,6 +60,13 @@ details>summary+*{margin-top:8px}
 #formFold.plain>summary{display:none}
 #formFold:not(.plain)>summary{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:14px 16px;margin-bottom:12px}
 #formFold>button{margin:0 0 12px}
+.skip{border-top:1px solid var(--line);padding:10px 0}
+.skip:first-of-type{border-top:0}
+.skip b{display:block;font-weight:800}
+.skip .fix{display:block;margin-top:2px;font-size:13.5px}
+.skip .fix::before{content:"איך מתקנים";display:block;font-weight:800;color:var(--text)}
+.card.ready{border-color:var(--ok)}
+.card.ready h3{color:var(--ok)}
 #missing{text-align:center;margin-bottom:10px}
 #missing:empty{display:none}
 .bar{height:12px;border-radius:99px;background:var(--field);overflow:hidden;margin:14px 0 8px}
@@ -91,7 +98,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;colo
   <details id="logBox"><summary class="soft">מה נעשה עד עכשיו</summary><pre id="log"></pre></details>
 </section>
 
-<section id="skipped" class="card" hidden></section>
+<div id="skipped" hidden></div>
 
 <form id="form" hidden>
 <details id="formFold" class="plain" open>
@@ -135,10 +142,10 @@ const PHASES = [
   [/תוסף המוזיקה/, 92, 'מתקינים את נגן המוזיקה'], [/גיבוי אוטומטי|הגיבוי האוטומטי/, 96, 'מפעילים גיבוי לילי'], [/משהו נכשל/, 70, 'מחזירים את הבית למצב הקודם'],
   [/הוסרה/, 95, 'האפליקציה הוסרה']];
 const RESTART_PERCENT = 82, SLOW_AFTER_MS = 15 * 60 * 1000, POLL_MS = 2000, WAIT_POLL_MS = 15000;
-const JOB_BUTTONS = ['plan', 'install', 'update'];
+const JOB_BUTTONS = ['plan', 'install', 'update', 'recheck', 'addNow'];
 const GENERIC = 'משהו לא הצליח. אפשר לנסות שוב בעוד כמה דקות, ואם זה חוזר לדבר עם מי ששלח לך את האפליקציה.';
 const HEBREW = /^[\u0590-\u05FF]/;
-let PAGES = {}, OPT_IN = [], enroll = null, current = null;   // the page names come from pages.json, through /api/state
+let PAGES = {}, OPT_IN = [], enroll = null, current = null, checkedNote = '';   // the page names come from pages.json, through /api/state
 const $ = id => document.getElementById(id);
 const make = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
 const list = items => make('ul', {}, ...items.map(t => make('li', {textContent: t})));
@@ -289,6 +296,7 @@ function paint(title, name, percent, kind = '') {
 
 async function follow() {
   for (const id of ['hero', 'notes', 'form', 'removeBox', 'after', 'back', 'skipped']) $(id).hidden = true;
+  checkedNote = '';
   $('progress').hidden = false;
   $('wait').hidden = false;
   $('failure').replaceChildren();
@@ -407,9 +415,7 @@ function render(state, finished) {
     hero('הבקשה אושרה', para('ההתקנה תתחיל לבד תוך כמה דקות. אפשר גם להתקין עכשיו, בכפתור שבתחתית.'));
   } else step('פרטים');
 
-  const skipped = Object.entries(state.skipped || {});
-  $('skipped').hidden = !skipped.length;
-  $('skipped').replaceChildren(make('h3', {textContent: 'עמודים שאושרו ולא נכנסו'}), list(skipped.map(([name, why]) => name + ': ' + why)));
+  paintSkipped(state);
   $('form').hidden = fold === 'none';
   $('formFold').className = fold === 'open' ? 'plain' : '';
   $('formFold').open = fold === 'open';
@@ -418,6 +424,44 @@ function render(state, finished) {
   $('removeFold').open = old;
   $('reinstall').className = old ? 'main danger' : 'danger';
   guide();
+}
+
+// the pages the owner approved that are not in the house: why, how to fix it, and a way to check again without installing anything
+function paintSkipped(state) {
+  const skipped = Object.entries(state.skipped || {}), ready = state.ready || [], how = state.how || {};
+  const recheck = button('בדוק שוב', checkAgain, 'second');
+  recheck.id = 'recheck';
+  const rows = skipped.map(([name, why]) => make('div', {className: 'skip'}, make('b', {textContent: name}), make('span', {className: 'soft', textContent: why}),
+    how[name] && how[name] !== why ? make('span', {className: 'soft fix', textContent: how[name]}) : ''));
+  const parts = [];
+  if (ready.length || state.refresh) {
+    const add = button(ready.length ? 'להוסיף עכשיו' : 'לרענן עכשיו', () => start('api/update', {}));
+    add.id = 'addNow';
+    parts.push(make('section', {className: 'card ready'}, make('h3', {textContent: ready.length ? 'עכשיו אפשר להוסיף: ' + ready.join(', ') : 'נוספו בבית מכשירים או רמקולים'}),
+      para((ready.length ? 'הבית כבר מוכן לעמודים האלה. ' : 'ההגדרות של האפליקציה עוד לא מכירות אותם. ') + 'זה לא מתקין הכל מחדש: נשמר גיבוי, ורק אם צריך Home Assistant יופעל מחדש, ותראו את זה במסך.', 'soft'), add));
+  }
+  if (rows.length) {
+    parts.push(make('section', {className: 'card'}, make('h3', {textContent: 'עמודים שאושרו ולא נכנסו'}), ...rows,
+      checkedNote ? para(checkedNote, 'soft') : '', recheck));
+  }
+  $('skipped').hidden = !parts.length;
+  $('skipped').replaceChildren(...parts);
+}
+
+async function checkAgain() {
+  const left = Object.keys(current.skipped || {}).length;
+  $('recheck').disabled = true;
+  $('recheck').textContent = 'בודקים...';
+  try {
+    checkedNote = '';
+    current = await call('api/state');
+    const now = Object.keys(current.skipped || {}).length, ready = (current.ready || []).length;
+    checkedNote = ready || current.refresh ? 'נמצא שינוי בבית, אפשר לעדכן את האפליקציה.' : now < left ? 'חלק מהעמודים כבר לא חסרים.' : 'נבדק עכשיו, ועדיין חסר מה שמופיע כאן. אחרי התיקון לוחצים שוב.';
+    PAGES = current.names; OPT_IN = current.optIn; enroll = current.enroll;
+    fill(current);
+    draw();   // the card on top stays as it was
+  } catch (error) { complain(error); }
+  if ($('recheck')) { $('recheck').disabled = false; $('recheck').textContent = 'בדוק שוב'; }
 }
 
 async function copyCode(from) {

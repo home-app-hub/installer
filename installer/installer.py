@@ -1017,7 +1017,7 @@ class Installer:
     def overview(self):
         """everything the first screen needs, and what is missing before anything can be installed"""
         export = read_export(self.api)
-        result = {'installed': self.app_kind(), 'users': export['users'], 'notify': export['notify_services'], 'saved': self.saved_brief(), 'added': self.added_people(), 'problems': [], 'warnings': [], 'pages': [], 'left_out': {}, 'partial': {}, 'skipped': {}, 'version': ''}
+        result = {'installed': self.app_kind(), 'users': export['users'], 'notify': export['notify_services'], 'saved': self.saved_brief(), 'added': self.added_people(), 'problems': [], 'warnings': [], 'pages': [], 'left_out': {}, 'partial': {}, 'skipped': {}, 'how': {}, 'ready': [], 'refresh': False, 'version': ''}
         if not export['notify_services']:
             result['problems'].append('אין אף טלפון: מתקינים את אפליקציית Home Assistant בכל טלפון ומתחברים')
         if not export['areas']:
@@ -1041,6 +1041,9 @@ class Installer:
             result['pages'], result['left_out'], result['partial'] = everyone.get('pages', []), everyone.get('left_out', {}), everyone.get('partial', {})
             if result['installed']:
                 result['skipped'] = self.skipped_pages(result['left_out'], result['saved'])
+                result['how'] = self.skipped_pages(everyone.get('fixes', {}), result['saved'])
+                result['ready'] = self.ready_pages(everyone.get('pages', []), result['saved'])
+                result['refresh'] = self.refresh_needed(folder, export)
         except Waiting as waiting:
             if not result['enroll']:
                 result['problems'].append(str(waiting))
@@ -1048,14 +1051,28 @@ class Installer:
             result['problems'].append(str(error))
         return result
 
+    def approved_pages(self, brief):
+        return self.wanted_pages or (brief or {}).get('pages') or []
+
     def skipped_pages(self, left_out, brief):
-        """{page name: why} for the pages approved for this house that it did not get"""
-        approved = self.wanted_pages or (brief or {}).get('pages') or []
-        why = {page: ', '.join(left_out[page]) for page in approved if left_out.get(page)}
+        """{page name: why} for the pages approved for this house that it did not get; left_out may hold a text or a list for each page (the fixes are a text)"""
+        approved = self.approved_pages(brief)
+        why = {page: left_out[page] if isinstance(left_out[page], str) else ', '.join(left_out[page]) for page in approved if left_out.get(page)}
         if 'tracking' in approved and 'pages' in (brief or {}) and 'tracking' not in brief['pages']:
             why.setdefault('tracking', 'לא נבחר למי לעקוב')
         names = json.loads(PAGE_NAMES.read_text(encoding='utf-8'))['names']
         return {names.get(page, page): reason for page, reason in why.items()}
+
+    def ready_pages(self, can_have, brief):
+        """the names of approved pages the house can have now (its rooms and devices changed since) and the app does not have yet: adding them is an update"""
+        made = self.house / 'private' / 'setup' / 'made.json'
+        if not made.is_file():
+            return []
+        built = self.built_pages()
+        named = json.loads(PAGE_NAMES.read_text(encoding='utf-8'))['names']
+        tracked = bool(((brief or {}).get('tracking') or {}).get('person'))   # tracking is built only for a person who was chosen
+        return [named.get(page, page) for page in self.approved_pages(brief)
+                if page in can_have and page not in built and (page != 'tracking' or tracked)]
 
     def tell_skipped(self, skipped, version):
         """says on the screen, and to the owner's fleet page, which approved pages are not in the house ('' clears what was said before)"""
@@ -1381,6 +1398,23 @@ class Installer:
                     digest.update(path.as_posix().encode() + path.read_bytes())
         return digest.hexdigest()
 
+    def update_brief(self):
+        """the brief of the saved install, with the pages the owner approves now"""
+        brief = self.saved_brief()
+        if self.enrolling() and self.wanted_pages:
+            had = 'tracking' in (brief.get('pages') or [])   # a house that has the page keeps it
+            brief['pages'] = with_needs(self.wanted_pages)
+            if not had:
+                brief = assigned_tracking(brief)
+        return brief
+
+    def refresh_needed(self, folder, export):
+        """whether the house as it is now (new speakers, rooms, devices) would change what the app made: an update would write it"""
+        if not self.saved_brief():
+            return False
+        report = self.plan_on_copy(folder, self.update_brief(), export)
+        return bool(report.get('ok') and report.get('changed'))
+
     def update(self, automatic):
         """the daily update: the approved version and the rooms and devices the house has now, then what only an add-on can do (configuration lines, restart, health)"""
         if not self.saved_brief():
@@ -1393,15 +1427,11 @@ class Installer:
         saved = self.house / 'private' / 'setup'
         export = read_export(self.api)
         inputs = [str(saved / 'brief.json'), str(saved / 'export.json')]
-        brief = self.saved_brief()
-        if self.enrolling() and self.wanted_pages:
-            had = 'tracking' in (brief.get('pages') or [])   # a house that has the page keeps it
-            brief['pages'] = with_needs(self.wanted_pages)
-            if not had:
-                brief = assigned_tracking(brief)
+        brief = self.update_brief()
         # "devices": the house has to be built again, for new devices or for another choice of pages
         devices = brief != self.saved_brief() or comparable(export) != comparable(json.loads((saved / 'export.json').read_text(encoding='utf-8')))
-        changed, applied = devices, False
+        devices = devices or self.refresh_needed(folder, export)   # the saved list of devices can be newer than what was built from it
+        changed, applied, left_out = devices, False, {}
         fresh = self.write_inputs(brief, export) if devices else inputs
         if devices and not newer:
             devices = self.can_apply(folder, fresh)
@@ -1411,7 +1441,7 @@ class Installer:
         self.backup('before-home-app-update')
 
         def change():
-            nonlocal applied
+            nonlocal applied, left_out
             before = self.digest()
             self.say(self.update_core(folder).get('message', ''))
             report = None
@@ -1420,7 +1450,7 @@ class Installer:
                 report = self.run_tool(folder, 'setup_house.py', ['apply'] + fresh)
                 if not report.get('applied'):
                     raise Problem('%s %s' % (report.get('message', ''), report.get('reason') or '; '.join(report.get('problems', []))))
-                applied = True
+                applied, left_out = True, report.get('left_out', {})
             report = report or self.run_tool(folder, 'setup_house.py', ['plan'] + inputs)
             lines = report.get('configuration_to_add', {})
             self.configure(lines)
@@ -1438,6 +1468,8 @@ class Installer:
             raise
         if applied or not changed:   # devices that could not be built yet stay new, so they are tried again
             self.keep_export()
+        if applied:
+            self.tell_skipped(self.skipped_pages(left_out, brief), version)   # the owner's fleet page and the screen follow what the house got now
         self.music_addon()
         return None
 
