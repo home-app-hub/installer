@@ -97,7 +97,7 @@ AUTOMATION_TOPICS = {
     'תזכורות והודעות': ('mdi:bell-ring', ('maintenance_reminders', 'maintenance_notification_action', 'notification_action_marks_read', 'remember_generic_reminders',
                                           'remember_generic_action', 'schedule_reminders', 'schedule_action')),
     'טלפונים וסוללות': ('mdi:cellphone-charging', ('house_low_battery',)),
-    'מערכת ותקינות': ('mdi:server', ('house_device_unavailable', 'house_backup_old', 'house_backup_drive', 'house_disk_full', 'house_integration_retry', 'house_integration_broken',
+    'מערכת ותקינות': ('mdi:server', ('house_device_unavailable', 'house_weather_data', 'house_weather_watch', 'house_backup_old', 'house_backup_drive', 'house_disk_full', 'house_integration_retry', 'house_integration_broken',
                                             'house_sensor_stuck', 'house_access_denied')),
 }
 
