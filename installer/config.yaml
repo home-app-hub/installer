@@ -1,5 +1,5 @@
 name: "אפליקציית הבית - התקנה"
-version: "1.18.0"
+version: "1.28.0"
 slug: home_app_installer
 description: "מתקין ומעדכן את אפליקציית הבית, בלי מחשב ובלי קבצים"
 arch:

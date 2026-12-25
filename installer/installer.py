@@ -71,6 +71,10 @@ GITHUB_HOST_KEYS = (
 ACCESS_DENIED = ('Permission denied (publickey)', 'Repository not found')   # what git says when GitHub does not know the key, or the key is of no use for this repository
 STATUS_PATH = '/api/app_access/house_status'   # on the owner's Home Assistant (the address of the report webhook)
 STATES = ('pending', 'approved', 'rejected', 'expired', 'revoked', 'unknown')
+DRIVE_REPOSITORY = 'https://github.com/sabeechen/hassio-google-drive-backup'
+DRIVE_ADDON = 'cebe7a76_hassio_google_drive_backup'
+# Home Assistant makes the backups and keeps its own few (automatic_backup); this add-on only copies them to the owner's Drive, so nothing is backed up twice
+DRIVE_OPTIONS = {'days_between_backups': 0, 'max_backups_in_ha': 0, 'max_backups_in_google_drive': 7, 'ignore_upgrade_backups': True, 'send_error_reports': False}
 BACKUP_COPIES = 3   # as www/backup.html turns the automatic backup on
 OWN_BACKUP = re.compile(r'^before-home-app(-update)?-\d{4}-\d{2}-\d{2}-\d{4}$')   # the backups made before an install or update, and no other
 KEPT_OWN_BACKUPS = 3
@@ -93,7 +97,8 @@ AUTOMATION_TOPICS = {
     'תזכורות והודעות': ('mdi:bell-ring', ('maintenance_reminders', 'maintenance_notification_action', 'notification_action_marks_read', 'remember_generic_reminders',
                                           'remember_generic_action', 'schedule_reminders', 'schedule_action')),
     'טלפונים וסוללות': ('mdi:cellphone-charging', ('house_low_battery',)),
-    'מערכת ותקינות': ('mdi:server', ('house_device_unavailable', 'house_backup_old')),
+    'מערכת ותקינות': ('mdi:server', ('house_device_unavailable', 'house_backup_old', 'house_backup_drive', 'house_disk_full', 'house_integration_retry', 'house_integration_broken',
+                                            'house_sensor_stuck', 'house_access_denied')),
 }
 
 
@@ -340,7 +345,7 @@ def add_modules(lines, wanted):
         elif lines[i].strip() and not lines[i].lstrip().startswith('#'):
             break
     pad = ' ' * (child[1] + 2 if item_indent is None else item_indent)
-    lines[last + 1:last + 1] = [pad + '- ' + u for u in urls if u not in have]
+    lines[last + 1:last + 1] = [pad + '- ' + u for u in urls if u.split('?')[0] not in have]   # a line the house has is the same module whatever version token it carries
     return None
 
 
@@ -1274,6 +1279,7 @@ class Installer:
         self.categorize()
         self.music_addon()
         self.automatic_backup()
+        self.drive_backup()
         self.tell_skipped(self.skipped_pages(report.get('left_out', {}), brief), version)
         self.say('הותקן. אפשר לפתוח את הדשבורד מהתפריט של Home Assistant')
 
@@ -1309,6 +1315,29 @@ class Installer:
             message = 'תוסף המוזיקה לא הותקן, אפשר להתקין אותו מחנות התוספים (Song Downloader): %s' % self.redact(str(error))
             self.say(message)
             self.notify(message)
+
+    def drive_backup(self):
+        """the add-on that copies the backups to Google Drive, once: a house that has it keeps its own settings, and one that removed it does not get it back.
+        Connecting the Google account is the owner's: the backup page and a reminder say so. Never fails an install"""
+        state = self.data / 'drive-backup'
+        step = state.read_text(encoding='utf-8') if state.is_file() else ''
+        if step == 'done':
+            return
+        try:
+            there = any(a['slug'] == DRIVE_ADDON for a in self.api.http('GET', '/addons')['data']['addons'])
+            if step == 'started' or not there:   # started: an earlier try stopped in the middle, so the add-on may be there without its settings
+                self.say('מתקין את תוסף הגיבוי ל-Google Drive (זה יכול לקחת כמה דקות)')
+                state.write_text('started', encoding='utf-8')
+                if not there:
+                    if not any(r['source'] == DRIVE_REPOSITORY for r in self.api.http('GET', '/store/repositories')['data']):
+                        self.api.http('POST', '/store/repositories', {'repository': DRIVE_REPOSITORY}, timeout=RESTART_TIMEOUT)
+                    self.api.http('POST', '/store/addons/%s/install' % DRIVE_ADDON, timeout=RESTART_TIMEOUT)
+                self.api.http('POST', '/addons/%s/options' % DRIVE_ADDON, {'options': DRIVE_OPTIONS, 'boot': 'auto', 'watchdog': True})
+                self.api.http('POST', '/addons/%s/start' % DRIVE_ADDON, timeout=RESTART_TIMEOUT)
+                self.say('תוסף הגיבוי ל-Google Drive הותקן. נשאר לחבר חשבון Google פעם אחת, מעמוד הגיבויים')
+            state.write_text('done', encoding='utf-8')
+        except Exception as error:   # tried again with the next version
+            self.say('תוסף הגיבוי ל-Google Drive לא הותקן: %s' % self.redact(str(error)))
 
     def remove_music_addon(self):
         folder = Path(self.addons) / Path(MUSIC_SOURCE).name
@@ -1471,6 +1500,7 @@ class Installer:
         if applied:
             self.tell_skipped(self.skipped_pages(left_out, brief), version)   # the owner's fleet page and the screen follow what the house got now
         self.music_addon()
+        self.drive_backup()
         return None
 
     def can_apply(self, folder, inputs):
