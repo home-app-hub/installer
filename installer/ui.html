@@ -93,7 +93,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;colo
   <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="bar"><i id="fill"></i></div>
   <p class="soft" id="wait">זה לוקח כמה דקות. אפשר לסגור את המסך, העבודה ממשיכה.</p>
   <div id="failure"></div>
-  <p id="after" hidden>עכשיו פותחים את אפליקציית Home Assistant בכל טלפון ומתחברים, כל אחד עם המשתמש שלו.</p>
+  <p id="after" hidden></p>
   <button type="button" id="back" hidden>חזרה, ולנסות שוב</button>
   <details id="logBox"><summary class="soft">מה נעשה עד עכשיו</summary><pre id="log"></pre></details>
 </section>
@@ -123,10 +123,10 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;colo
 </details>
 </form>
 
-<section class="card" id="removeBox" hidden><details id="removeFold"><summary>הסרה או התקנה מחדש</summary>
+<section class="card" id="removeBox" hidden><details id="removeFold"><summary>הסרת האפליקציה (זה לא עדכון)</summary>
   <p class="soft">מוסר כל מה שהאפליקציה הוסיפה: הקבצים, הדשבורדים, העזרים, ההרשאות והנתונים שנשמרו בה (פתקים, מעקב). המכשירים, האינטגרציות, החדרים והמשתמשים של Home Assistant נשארים. לפני ההסרה נעשה גיבוי מלא.</p>
   <div class="field"><label for="confirm">להקליד "להסיר" כדי לאשר</label><input type="text" id="confirm" autocomplete="off"></div>
-  <button type="button" id="reinstall" class="danger" disabled>להסיר ולהתקין מחדש</button>
+  <button type="button" id="reinstall" class="danger" disabled>להסיר הכל ולהתקין מחדש</button>
   <button type="button" id="uninstall" class="second danger" disabled>רק להסיר את האפליקציה</button></details></section>
 </main>
 <script>
@@ -141,8 +141,11 @@ const PHASES = [
   [/בונה את העמודים/, 55, 'בונים את העמודים שלכם'], [/מעדכן את החדרים/, 55, 'מעדכנים חדרים ומכשירים'], [/configuration\.yaml/, 70, 'מכוונים את ההגדרות'],
   [/תוסף המוזיקה/, 92, 'מתקינים את נגן המוזיקה'], [/גיבוי אוטומטי|הגיבוי האוטומטי/, 96, 'מפעילים גיבוי לילי'], [/משהו נכשל/, 70, 'מחזירים את הבית למצב הקודם'],
   [/הוסרה/, 95, 'האפליקציה הוסרה']];
+const RECHECK = 'לבדוק שוב אם אפשר להוסיף';
 const RESTART_PERCENT = 82, SLOW_AFTER_MS = 15 * 60 * 1000, POLL_MS = 2000, WAIT_POLL_MS = 15000;
-const JOB_BUTTONS = ['plan', 'install', 'update', 'recheck', 'addNow'];
+const JOB_BUTTONS = ['plan', 'install', 'update', 'recheck'];
+const AFTER_INSTALL = 'עכשיו פותחים את אפליקציית Home Assistant בכל טלפון ומתחברים, כל אחד עם המשתמש שלו.';
+const AFTER_UPDATE = 'כדי לראות את השינוי, בכל טלפון סוגרים את האפליקציה לגמרי ופותחים מחדש.';
 const GENERIC = 'משהו לא הצליח. אפשר לנסות שוב בעוד כמה דקות, ואם זה חוזר לדבר עם מי ששלח לך את האפליקציה.';
 const HEBREW = /^[\u0590-\u05FF]/;
 let PAGES = {}, OPT_IN = [], enroll = null, current = null, checkedNote = '';   // the page names come from pages.json, through /api/state
@@ -151,6 +154,10 @@ const make = (tag, props = {}, ...children) => { const node = Object.assign(docu
 const list = items => make('ul', {}, ...items.map(t => make('li', {textContent: t})));
 const para = (textContent, className = '') => make('p', {textContent, className});
 const button = (textContent, onclick, className = '') => make('button', {type: 'button', textContent, onclick, className});
+const updateButton = () => Object.assign(button('לעדכן עכשיו', () => start('api/update', {})), {id: 'update'});
+// the house changed since the app was built: its own card says what an update would add, and holds the button
+const houseChanged = state => !!((state.ready || []).length || state.refresh);
+const whenUpdates = state => state.updateHour === null ? 'עדכון אוטומטי כבוי.' : 'זה קורה גם לבד, כל יום בסביבות ' + String(state.updateHour).padStart(2, '0') + ':00.';
 
 async function call(path, body) {
   const answer = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
@@ -280,6 +287,7 @@ function show(report) {
   if (report.ok) box.append(list(['גיבוי של ההגדרות', 'התקנת גרסה ' + report.version, 'עמודים: ' + report.pages.map(p => PAGES[p] || p).join(', '),
     Object.keys(report.configuration_to_add).length ? 'הוספת כמה שורות ל-configuration.yaml (עם גיבוי ובדיקה)' : 'configuration.yaml כבר מוכן',
     'הפעלה מחדש של Home Assistant']));
+  $('install').textContent = current.installed === 'addon' ? 'להחיל את השינוי' : 'להתקין';
   $('install').hidden = !report.ok;
   $('plan').hidden = report.ok;
   box.scrollIntoView({behavior: 'smooth', block: 'nearest'});
@@ -295,12 +303,13 @@ function paint(title, name, percent, kind = '') {
 }
 
 async function follow() {
-  for (const id of ['hero', 'notes', 'form', 'removeBox', 'after', 'back', 'skipped']) $(id).hidden = true;
+  const first = !current || !current.installed;   // read before the job: it decides what is said when it ends
+  for (const id of ['hero', 'notes', 'form', 'removeBox', 'after', 'back', 'skipped', 'steps']) $(id).hidden = true;
   checkedNote = '';
   $('progress').hidden = false;
   $('wait').hidden = false;
   $('failure').replaceChildren();
-  step('התקנה');
+  if (first) step('התקנה');
   let lost = 0, percent = 3, name = 'מתחילים', now;   // lost: since when Home Assistant does not answer (it restarts in the middle)
   paint('עובדים על זה', name, percent);
   for (;;) {
@@ -332,6 +341,7 @@ async function follow() {
   }
   const installed = now.log.some(line => /^הותקן/.test(line));
   paint('הסתיים', installed ? 'האפליקציה מותקנת' : last, 100, 'done');
+  $('after').textContent = first ? AFTER_INSTALL : AFTER_UPDATE;
   $('after').hidden = !installed;
   await load(true);
 }
@@ -381,12 +391,14 @@ function render(state, finished) {
     step('שליחה');
     hero('התוסף הותקן מחדש', para('האפליקציה נשארה בבית. כדי להמשיך לקבל עדכונים בודקים את הפרטים ושולחים בקשת הרשמה, עם קוד הזמנה חדש.'));
   } else if (installed) {
-    step('סיום');
+    $('steps').hidden = true;   // the steps are of the first install; an installed house is managed, not set up
     fold = 'closed';
     $('formTitle').textContent = 'שינוי פרטי הבית';
-    $('plan').textContent = 'לבדוק את השינוי';
-    if (!finished) hero('האפליקציה מותקנת', para(enroll && state.installed === 'addon' ? 'את העמודים קובע מי שמפרסם את הגרסאות.' : 'הכל במקום.', 'soft'),
-      Object.assign(button('לבדוק עדכון עכשיו', () => start('api/update', {})), {id: 'update'}));
+    $('plan').textContent = 'לראות מה ישתנה';
+    if (!finished) hero('האפליקציה מותקנת', ...[state.current && para('גרסה מותקנת: ' + state.current),
+      enroll && state.installed === 'addon' && para('את העמודים קובע מי שמפרסם את הגרסאות.', 'soft'),
+      !houseChanged(state) && para('"לעדכן עכשיו" מתקין גרסה חדשה אם יש. ' + whenUpdates(state), 'soft'),
+      !houseChanged(state) && updateButton()].filter(Boolean));
   } else if (sent) {
     step('אישור');
     fold = 'closed';
@@ -404,7 +416,7 @@ function render(state, finished) {
     } else step('פרטים');
   } else if (old) {
     step(enroll ? 'התקנה' : 'פרטים');
-    hero(enroll ? 'הבקשה אושרה' : 'יש כאן התקנה קודמת', para((enroll ? 'יש כאן התקנה קודמת. ' : '') + 'בודקים את הפרטים, ובתחתית העמוד בוחרים "להסיר ולהתקין מחדש".'));
+    hero(enroll ? 'הבקשה אושרה' : 'יש כאן התקנה קודמת', para((enroll ? 'יש כאן התקנה קודמת. ' : '') + 'בודקים את הפרטים, ובתחתית העמוד בוחרים "להסיר הכל ולהתקין מחדש".'));
     $('plan').className = 'second';
     $('plan').textContent = 'לבדוק מה יקרה';
   } else if (state.removed) {
@@ -429,16 +441,14 @@ function render(state, finished) {
 // the pages the owner approved that are not in the house: why, how to fix it, and a way to check again without installing anything
 function paintSkipped(state) {
   const skipped = Object.entries(state.skipped || {}), ready = state.ready || [], how = state.how || {};
-  const recheck = button('בדוק שוב', checkAgain, 'second');
+  const recheck = button(RECHECK, checkAgain, 'second');
   recheck.id = 'recheck';
   const rows = skipped.map(([name, why]) => make('div', {className: 'skip'}, make('b', {textContent: name}), make('span', {className: 'soft', textContent: why}),
     how[name] && how[name] !== why ? make('span', {className: 'soft fix', textContent: how[name]}) : ''));
   const parts = [];
-  if (ready.length || state.refresh) {
-    const add = button(ready.length ? 'להוסיף עכשיו' : 'לרענן עכשיו', () => start('api/update', {}));
-    add.id = 'addNow';
+  if (houseChanged(state)) {
     parts.push(make('section', {className: 'card ready'}, make('h3', {textContent: ready.length ? 'עכשיו אפשר להוסיף: ' + ready.join(', ') : 'נוספו בבית מכשירים או רמקולים'}),
-      para((ready.length ? 'הבית כבר מוכן לעמודים האלה. ' : 'ההגדרות של האפליקציה עוד לא מכירות אותם. ') + 'זה לא מתקין הכל מחדש: נשמר גיבוי, ורק אם צריך Home Assistant יופעל מחדש, ותראו את זה במסך.', 'soft'), add));
+      para((ready.length ? 'הבית כבר מוכן לעמודים האלה. ' : 'ההגדרות של האפליקציה עוד לא מכירות אותם. ') + 'זה לא מתקין הכל מחדש: נשמר גיבוי, ורק אם צריך Home Assistant יופעל מחדש, ותראו את זה במסך. אם יש גרסה חדשה, היא תותקן באותה לחיצה.', 'soft'), updateButton()));
   }
   if (rows.length) {
     parts.push(make('section', {className: 'card'}, make('h3', {textContent: 'עמודים שאושרו ולא נכנסו'}), ...rows,
@@ -461,7 +471,7 @@ async function checkAgain() {
     fill(current);
     draw();   // the card on top stays as it was
   } catch (error) { complain(error); }
-  if ($('recheck')) { $('recheck').disabled = false; $('recheck').textContent = 'בדוק שוב'; }
+  if ($('recheck')) { $('recheck').disabled = false; $('recheck').textContent = RECHECK; }
 }
 
 async function copyCode(from) {
@@ -489,7 +499,7 @@ function fill(state) {
 function draw(finished) {
   const notes = [...current.problems.map(friendly), ...(current.warnings.length ? [list(current.warnings)] : [])];
   $('notes').hidden = !notes.length;
-  $('notes').replaceChildren(make('h3', {textContent: enroll && !enroll.approved ? 'לשים לב' : 'לפני שמתקינים'}), ...notes);
+  $('notes').replaceChildren(make('h3', {textContent: current.installed || (enroll && !enroll.approved) ? 'לשים לב' : 'לפני שמתקינים'}), ...notes);
   render(current, finished);
 }
 

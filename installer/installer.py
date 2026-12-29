@@ -24,6 +24,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import integrations
+
 SUPERVISOR = 'http://supervisor'
 HOUSE_DIR = '/homeassistant'
 DATA_DIR = '/data'
@@ -193,7 +195,8 @@ def read_export(api):
         device = devices.get(e.get('device_id')) or {}
         entities.append({'entity_id': e['entity_id'], 'platform': e.get('platform'), 'device_id': e.get('device_id'), 'area_id': e.get('area_id') or device.get('area_id'),
                          'disabled_by': e.get('disabled_by'), 'hidden_by': e.get('hidden_by'), 'config_entry_id': e.get('config_entry_id'),
-                         'name': e.get('name') or e.get('original_name') or device.get('name_by_user') or device.get('name')})
+                         'name': e.get('name') or e.get('original_name') or device.get('name_by_user') or device.get('name'),
+                         'device_name': device.get('name_by_user') or device.get('name')})
     config = api.ws('get_config')
     try:
         addons = [a['slug'] for a in api.ws('supervisor/api', endpoint='/addons', method='get')['addons']]
@@ -536,6 +539,7 @@ class Installer:
         self.pin = None   # the version chosen and checked by core_folder
         self.updater = None   # tools/update_core.py of that version
         self.wanted_pages = None   # the pages the owner approved for this house, None when he listed none
+        self.prepared = []   # what integrations.set_up did the last time
 
     def say(self, text):
         self.log.append(self.redact(text))
@@ -994,8 +998,21 @@ class Installer:
             return form
         return dict(form, pages=self.wanted_pages or (self.saved_brief() or {}).get('pages') or [])
 
+    def prepare(self):
+        """the integrations the pages stand on, before the house is read (integrations.py); not on Shabbat"""
+        if self.api.state(SHABBAT) != 'on':
+            self.prepared = integrations.set_up(self.api, self.say)
+
+    def tell_unprepared(self):
+        """what could not be set up by itself, once the app is in, with what to do"""
+        missing = ['%s: %s' % (r['name'], r['by_hand']) for r in self.prepared if r['state'] == integrations.FAILED]
+        if missing:
+            self.notify('האפליקציה הותקנה. אלה לא הוגדרו לבד ונשאר להשלים ביד:\n' + '\n'.join(missing))
+
     def plan(self, form):
         folder, version = self.core_folder()
+        if not self.app_kind():   # before a first install only: in a house that has the app, looking changes nothing
+            self.prepare()
         export = read_export(self.api)
         brief = make_brief(self.approved_form(form), export, self.saved_brief())
         report = self.plan_on_copy(folder, brief, export)
@@ -1006,7 +1023,7 @@ class Installer:
         except Problem as error:
             report['problems'].append(str(error))
         report['ok'] = not report['problems']
-        return dict(report, version=version)
+        return dict(report, version=version, integrations=self.prepared)
 
     def added_people(self):
         """the logins of the people added in the app (permissions page): they are not in the brief, and it is that page that manages them"""
@@ -1022,7 +1039,8 @@ class Installer:
     def overview(self):
         """everything the first screen needs, and what is missing before anything can be installed"""
         export = read_export(self.api)
-        result = {'installed': self.app_kind(), 'users': export['users'], 'notify': export['notify_services'], 'saved': self.saved_brief(), 'added': self.added_people(), 'problems': [], 'warnings': [], 'pages': [], 'left_out': {}, 'partial': {}, 'skipped': {}, 'how': {}, 'ready': [], 'refresh': False, 'version': ''}
+        result = {'installed': self.app_kind(), 'users': export['users'], 'notify': export['notify_services'], 'saved': self.saved_brief(), 'added': self.added_people(), 'problems': [], 'warnings': [], 'pages': [], 'left_out': {}, 'partial': {}, 'skipped': {}, 'how': {}, 'ready': [], 'refresh': False, 'version': '',
+                  'current': self.installed_version(), 'updateHour': int(self.options.get('update_hour', 4)) if self.options.get('auto_update', True) else None}
         if not export['notify_services']:
             result['problems'].append('אין אף טלפון: מתקינים את אפליקציית Home Assistant בכל טלפון ומתחברים')
         if not export['areas']:
@@ -1239,9 +1257,10 @@ class Installer:
     def install(self, form):
         if self.api.state(SHABBAT) == 'on':
             raise Problem('שבת או חג: לא מתקינים עכשיו')
-        export = read_export(self.api)
         self.say('בודק את התכנית')
         try:
+            self.prepare()   # first: what it adds is part of the house that is read
+            export = read_export(self.api)
             report = self.plan(form)
             if not report['ok']:
                 raise Problem('יש בעיות בתכנית: ' + '; '.join(report['problems']))
@@ -1281,6 +1300,7 @@ class Installer:
         self.automatic_backup()
         self.drive_backup()
         self.tell_skipped(self.skipped_pages(report.get('left_out', {}), brief), version)
+        self.tell_unprepared()
         self.say('הותקן. אפשר לפתוח את הדשבורד מהתפריט של Home Assistant')
 
     def built_pages(self):
