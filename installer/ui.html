@@ -69,6 +69,12 @@ details>summary+*{margin-top:8px}
 .card.ready h3{color:var(--ok)}
 #missing{text-align:center;margin-bottom:10px}
 #missing:empty{display:none}
+.row{border-top:1px solid var(--line);padding:10px 0;animation:up .3s var(--ease) backwards}
+.row:first-of-type{border-top:0}
+.row b{display:block}
+.row button{margin-top:6px;min-height:44px;font-size:14px}
+.part>h3{margin-top:14px}
+.ok{color:var(--ok)}
 .bar{height:12px;border-radius:99px;background:var(--field);overflow:hidden;margin:14px 0 8px}
 .bar i{display:block;height:100%;width:0;border-radius:99px;background:var(--accent);transition:width .8s var(--ease)}
 .done .bar i{background:var(--ok)}
@@ -105,7 +111,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;colo
   <summary id="formTitle">פרטי הבית</summary>
   <section class="card"><h3>שם הבית</h3><div class="field"><input type="text" id="name" required aria-label="שם הבית" placeholder="למשל: משפחת כהן"></div></section>
   <section class="card"><h3>מי גר בבית</h3><p class="soft">מסמנים כל אדם. לכל אחד טלפון, ומנהל אחד בדיוק.</p><div id="people"></div></section>
-  <section class="card" id="pagesBox"><details><summary>אילו עמודים להתקין</summary><div id="pages"></div></details></section>
+  <section class="card" id="pagesBox"><details><summary>אילו עמודים להתקין</summary>
+    <label class="check"><input type="checkbox" id="followDevices" checked> להוסיף לבד עמודים למכשירים שיחוברו בהמשך</label>
+    <div id="pages"></div></details></section>
   <section class="card" id="tracking" hidden><details><summary>מעקב אישי (לא חובה)</summary>
     <p class="soft">העמוד והנתונים שלו גלויים רק לאדם שנבחר. בלי בחירה, עמוד המעקב לא מותקן.</p>
     <div class="field"><label for="trackWho">בשביל מי</label><select id="trackWho"></select></div>
@@ -123,6 +131,10 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;colo
 </details>
 </form>
 
+<section class="card" id="devicesBox" hidden><details id="devicesFold"><summary>חדרים וחיבור מכשירים</summary>
+  <p class="soft">אפשר לעשות לפני ההתקנה או אחריה. מה שמקלידים כאן (סיסמאות, קודים, מפתחות) עובר ישר ל-Home Assistant ולא נשמר אצל התוסף.</p>
+  <div id="devices"></div></details></section>
+
 <section class="card" id="removeBox" hidden><details id="removeFold"><summary>הסרת האפליקציה (זה לא עדכון)</summary>
   <p class="soft">מוסר כל מה שהאפליקציה הוסיפה: הקבצים, הדשבורדים, העזרים, ההרשאות והנתונים שנשמרו בה (פתקים, מעקב). המכשירים, האינטגרציות, החדרים והמשתמשים של Home Assistant נשארים. לפני ההסרה נעשה גיבוי מלא.</p>
   <div class="field"><label for="confirm">להקליד "להסיר" כדי לאשר</label><input type="text" id="confirm" autocomplete="off"></div>
@@ -139,7 +151,7 @@ const STEPS_ENROLL = ['פרטים', 'שליחה', 'אישור', 'התקנה', '�
 const PHASES = [
   [/בודק את התכנית/, 8, 'בודקים את הבית'], [/יוצר גיבוי/, 18, 'שומרים גיבוי של הבית'], [/מתקין את קבצי/, 40, 'מעתיקים את האפליקציה'],
   [/בונה את העמודים/, 55, 'בונים את העמודים שלכם'], [/מעדכן את החדרים/, 55, 'מעדכנים חדרים ומכשירים'], [/configuration\.yaml/, 70, 'מכוונים את ההגדרות'],
-  [/תוסף המוזיקה/, 92, 'מתקינים את נגן המוזיקה'], [/גיבוי אוטומטי|הגיבוי האוטומטי/, 96, 'מפעילים גיבוי לילי'], [/משהו נכשל/, 70, 'מחזירים את הבית למצב הקודם'],
+  [/מוריד ובודק/, 30, 'מורידים ובודקים אינטגרציות'], [/תוסף המוזיקה/, 92, 'מתקינים את נגן המוזיקה'], [/גיבוי אוטומטי|הגיבוי האוטומטי/, 96, 'מפעילים גיבוי לילי'], [/משהו נכשל/, 70, 'מחזירים את הבית למצב הקודם'],
   [/הוסרה/, 95, 'האפליקציה הוסרה']];
 const RECHECK = 'לבדוק שוב אם אפשר להוסיף';
 const RESTART_PERCENT = 82, SLOW_AFTER_MS = 15 * 60 * 1000, POLL_MS = 2000, WAIT_POLL_MS = 15000;
@@ -243,6 +255,7 @@ const form = () => {
     name: $('name').value,
     people: people(),
     pages,
+    followDevices: !enroll && $('followDevices').checked,
     tracking: (enroll || pages.includes('tracking')) && $('trackWho').value ? {person: $('trackWho').value, cycle: $('trackCycle').checked, minBleedDay: +$('trackBleed').value,
       pillsPerPack: +$('trackPills').value, packs: +$('trackPacks').value} : null
   };
@@ -304,7 +317,7 @@ function paint(title, name, percent, kind = '') {
 
 async function follow() {
   const first = !current || !current.installed;   // read before the job: it decides what is said when it ends
-  for (const id of ['hero', 'notes', 'form', 'removeBox', 'after', 'back', 'skipped', 'steps']) $(id).hidden = true;
+  for (const id of ['hero', 'notes', 'form', 'removeBox', 'devicesBox', 'after', 'back', 'skipped', 'steps']) $(id).hidden = true;
   checkedNote = '';
   $('progress').hidden = false;
   $('wait').hidden = false;
@@ -433,6 +446,7 @@ function render(state, finished) {
   $('formFold').open = fold === 'open';
   $('pagesBox').hidden = !!enroll;
   $('removeBox').hidden = !state.installed;
+  $('devicesBox').hidden = false;
   $('removeFold').open = old;
   $('reinstall').className = old ? 'main danger' : 'danger';
   guide();
@@ -492,6 +506,7 @@ function fill(state) {
   const offered = state.pages.map(p => box({value: p, checked: wanted ? wanted.includes(p) : !OPT_IN.includes(p)}, PAGES[p] || p, partial[p] ? ' (' + partial[p] + ')' : ''));
   const missing = Object.entries(state.left_out).map(([p, why]) => box({disabled: true}, PAGES[p] || p, ' - ' + why.join(', ')));
   $('pages').replaceChildren(...offered, ...missing);
+  $('followDevices').checked = state.saved ? !!state.saved.followDevices : true;
   restoreTracking(before);
   $('result').hidden = $('install').hidden = true;
 }
@@ -504,8 +519,9 @@ function draw(finished) {
 }
 
 async function load(finished) {
+  $('devicesFold').open = false;   // drawn again from the house as it is when opened
   if (!finished) {
-    for (const id of ['progress', 'form', 'removeBox', 'notes', 'steps']) $(id).hidden = true;
+    for (const id of ['progress', 'form', 'removeBox', 'devicesBox', 'notes', 'steps']) $(id).hidden = true;
     hero('בודקים את הבית...', para('זה לוקח כמה שניות.', 'soft'));
   }
   try { current = await call('api/state'); }
@@ -540,6 +556,137 @@ setInterval(async () => {
   catch (error) { /* asked again at the next tick */ }
 }, WAIT_POLL_MS);
 
+/* ---------- rooms and devices ---------- */
+let setup = null;
+const part = (title, ...children) => make('div', {className: 'part'}, make('h3', {textContent: title}), ...children);
+const row = (title, note, ...children) => make('div', {className: 'row'}, make('b', {textContent: title}), note ? make('span', {className: 'soft', textContent: note}) : '', ...children);
+const results = found => make('div', {}, ...found.map(r => para((r.done ? '✓ ' : '✗ ') + (r.name || r.device || '') + (r.text ? ': ' + r.text : ''), r.done ? 'ok' : 'bad')));
+
+// a button that is off while its request runs, and shows under itself what went wrong
+function act(text, work, className = 'second') {
+  const said = make('div'), node = button(text, async () => {
+    node.disabled = true;
+    node.textContent = 'רגע...';
+    said.replaceChildren();
+    try { await work(said); }
+    catch (error) { said.replaceChildren(friendly(error)); }
+    node.disabled = false;
+    node.textContent = text;
+  }, className);
+  return make('div', {}, node, said);
+}
+
+function inputOf(f) {
+  let node;
+  if (f.kind === 'select' || f.kind === 'multi') {
+    node = choice(f.label, f.options);
+    if (f.kind === 'multi') node.multiple = true;
+    const chosen = [].concat(f.default === null || f.default === undefined ? [] : f.default).map(String);
+    for (const o of node.options) if (chosen.includes(o.value)) o.selected = true;
+  } else {
+    node = make('input', {type: f.kind === 'boolean' ? 'checkbox' : f.secret ? 'password' : 'text', autocomplete: 'off'});
+    if (f.kind === 'integer' || f.kind === 'float') node.inputMode = 'decimal';
+    if (f.kind === 'boolean') node.checked = !!f.default;
+    else if (f.default !== null && f.default !== undefined) node.value = f.default;
+  }
+  node.setAttribute('aria-label', f.label);
+  node.read = () => f.kind === 'boolean' ? node.checked : f.kind === 'multi' ? [...node.selectedOptions].map(o => o.value) : node.value;
+  return node;
+}
+
+const fieldsOf = fields => {
+  const inputs = fields.map(f => [f, inputOf(f)]);
+  return {nodes: inputs.map(([f, node]) => field(f.label, node)), read: () => Object.fromEntries(inputs.map(([f, node]) => [f.name, node.read()]))};
+};
+
+// one step of Home Assistant's own form, drawn in place; the next step replaces it
+function drawStep(box, step) {
+  const parts = [make('b', {textContent: step.title}), step.text ? para(step.text, 'soft') : '', ...step.errors.map(e => para(e, 'bad'))];
+  const send = body => call('api/connect/step', Object.assign({flow_id: step.flow_id}, body)).then(next => drawStep(box, next));
+  if (step.kind === 'create_entry') parts.push(para('✓ חובר', 'ok'), act('לרענן את הרשימה', drawSetup));
+  else if (step.kind === 'menu') parts.push(...step.choices.map(([value, label]) => act(label, () => send({choice: value}))));
+  else if (step.kind === 'form') {
+    const form = fieldsOf(step.fields);
+    parts.push(...form.nodes, act('להמשיך', () => send({values: form.read()}), ''));
+  }
+  box.replaceChildren(...parts);
+}
+
+function flowRow(title, note, label, open) {
+  const box = make('div');
+  box.append(act(label, async () => drawStep(box, await open())));
+  return row(title, note, box);
+}
+
+function extrasPart() {
+  const boxes = setup.extras.map(e => {
+    const input = make('input', {type: 'checkbox', value: e.domain, disabled: e.state === 'pinned' || e.state === 'own'});
+    const note = {pinned: ' - כבר בבית', own: ' - כבר בבית (מותקנת בדרך אחרת)', outdated: ' - יש גרסה חדשה', absent: ''}[e.state];
+    return make('label', {className: 'check'}, input, make('span', {textContent: e.name + ' ' + e.version}, make('span', {className: 'soft', textContent: note})));
+  });
+  return part('מכשירים שצריכים אינטגרציה נוספת', ...boxes, act('להתקין את מה שסימנתי (Home Assistant יופעל מחדש)', async () => {
+    const domains = boxes.map(b => b.querySelector('input')).filter(i => i.checked).map(i => i.value);
+    if (!domains.length) throw new Error('לא סומנה אף אינטגרציה');
+    await start('api/extras', {domains});
+  }));
+}
+
+function foundPart() {
+  const rows = setup.found.map(f => flowRow(f.name, f.device, 'לחבר', () => call('api/connect/open', {flow_id: f.flow_id})));
+  if (setup.found.filter(f => f.domain === 'reolink').length > 1) {
+    const form = fieldsOf([{name: 'username', label: 'שם משתמש', kind: 'text', default: 'admin'}, {name: 'password', label: 'סיסמה', kind: 'text', secret: true}]);
+    rows.unshift(row('כל המצלמות באותה סיסמה', '', ...form.nodes,
+      act('לחבר את כולן', async said => said.replaceChildren(results((await call('api/connect/all', {domain: 'reolink', values: form.read()})).results)), '')));
+  }
+  return part('נמצאו ברשת', ...rows.length ? rows : [para('לא נמצא כרגע מכשיר שמחכה לחיבור.', 'soft')]);
+}
+
+function addPart() {
+  return part('לחבר לפי סוג', ...setup.connect.filter(c => !c.missing).map(c =>
+    flowRow(c.name + (c.configured ? ' ✓' : ''), c.needs, c.configured ? 'להוסיף עוד אחד' : 'לחבר', () => call('api/connect/start', {domain: c.domain}))));
+}
+
+function tuyaPart() {
+  if (setup.connect.some(c => c.domain === 'tuya_smart_ir_ac' && c.missing)) return '';
+  const form = fieldsOf([{name: 'access_id', label: 'Access ID', kind: 'text'}, {name: 'access_secret', label: 'Access Secret', kind: 'text', secret: true},
+    {name: 'country', label: 'אזור הפרויקט', kind: 'select', default: 'eu', options: [['eu', 'אירופה'], ['us', 'ארצות הברית'], ['in', 'הודו'], ['cn', 'סין'], ['sg', 'סינגפור']]}]);
+  return part('מזגנים בשלט Tuya: להוסיף את כולם', para('קודם: ב-iot.tuya.com פותחים פרויקט, ובלשונית Devices לוחצים Link App Account וסורקים את הקוד מאפליקציית Smart Life.', 'soft'),
+    ...form.nodes, act('להוסיף את כל המזגנים', async said => said.replaceChildren(results((await call('api/connect/tuya', form.read())).results)), ''));
+}
+
+function roomsPart() {
+  const {areas, devices} = setup.rooms, extra = make('input', {type: 'text', placeholder: 'שמות חדרים חדשים, מופרדים בפסיק'});
+  extra.setAttribute('aria-label', 'חדרים חדשים');
+  const selects = devices.filter(d => !d.area).map(d => {
+    const node = choice(d.name, [['', 'בלי שינוי'], ...areas.map(a => [a.area_id, a.name])]);
+    node.value = d.suggested || '';
+    node.dataset.device = d.id;
+    return [d, node];
+  });
+  const newOnes = () => extra.value.split(',').map(n => n.trim()).filter(Boolean);
+  extra.onchange = () => selects.forEach(([, node]) => {   // a room typed now can be chosen at once
+    [...node.options].filter(o => o.value.startsWith('new:')).forEach(o => o.remove());
+    node.append(...newOnes().map(n => make('option', {value: 'new:' + n, textContent: n + ' (חדש)'})));
+  });
+  return part('חדרים', para(areas.length ? 'יש היום: ' + areas.map(a => a.name).join(', ') : 'עוד אין חדרים.', 'soft'), field('להוסיף חדרים', extra),
+    ...selects.length ? [para('מכשירים בלי חדר. מה שזוהה לפי השם כבר מסומן, לעבור ולאשר:', 'soft'), ...selects.map(([d, node]) => field(d.name, node))] : [],
+    act('לשמור את החדרים', async () => {
+      const assign = Object.fromEntries(selects.filter(([, node]) => node.value).map(([d, node]) => [d.id, node.value]));
+      await call('api/rooms', {create: newOnes(), assign});
+      await drawSetup();
+    }, ''));
+}
+
+async function drawSetup() {
+  setup = await call('api/setup');
+  $('devices').replaceChildren(roomsPart(), extrasPart(), foundPart(), addPart(), tuyaPart());
+}
+$('devicesFold').ontoggle = () => {
+  if (!$('devicesFold').open) return;
+  $('devices').replaceChildren(para('בודקים מה יש בבית...', 'soft'));
+  drawSetup().catch(error => $('devices').replaceChildren(friendly(error)));
+};
+
 function confirmChanged() {
   for (const id of ['uninstall', 'reinstall']) $(id).disabled = $('confirm').value.trim() !== 'להסיר';
 }
@@ -571,6 +718,7 @@ $('install').onclick = () => start('api/install', form());
 $('back').onclick = () => {
   $('progress').hidden = true;
   if (!current) return load();
+  $('devicesBox').hidden = false;
   $('install').hidden = $('result').hidden = true;
   draw();
 };

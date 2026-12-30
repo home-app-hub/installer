@@ -7,10 +7,21 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import rooms
+import tuya_ir
 from installer import DATA_DIR, HaApi, Installer, is_admin
 
 PORT = 8099
 INGRESS_ADDRESS = '172.30.32.2'   # the Supervisor's ingress gateway, the only caller allowed
+# a request of the devices and rooms part of the screen -> what it does (installer, form)
+SETUP_STEPS = {
+    '/api/connect/start': lambda i, f: i.connector.start(f.get('domain')),
+    '/api/connect/step': lambda i, f: i.connector.answer(f.get('flow_id'), f.get('values'), f.get('choice')),
+    '/api/connect/open': lambda i, f: i.connector.read(f.get('flow_id')),
+    '/api/connect/all': lambda i, f: {'results': i.connector.answer_all(f.get('domain'), f.get('values'))},
+    '/api/connect/tuya': lambda i, f: {'results': tuya_ir.add_all(i.api, str(f.get('access_id', '')).strip(), str(f.get('access_secret', '')).strip(), f.get('country'))},
+    '/api/rooms': lambda i, f: rooms.apply(i.api, f.get('create'), f.get('assign')),
+}
 BUSY_WAIT = 120   # reading the core waits for another reading of it, never for an install
 PAGE = Path(__file__).resolve().parent / 'ui.html'
 MAX_BODY = 100_000
@@ -64,6 +75,8 @@ def make_handler(installer, allowed=INGRESS_ADDRESS):
                     self.send(200, PAGE.read_bytes(), 'text/html')
                 elif path == '/api/state':
                     self.send(200, alone(installer, installer.overview))
+                elif path == '/api/setup':
+                    self.send(200, installer.setup_overview())
                 elif path == '/api/progress':
                     self.send(200, {'status': installer.status, 'log': installer.log})
                 else:
@@ -85,7 +98,9 @@ def make_handler(installer, allowed=INGRESS_ADDRESS):
                     return self.send(200, alone(installer, lambda: installer.plan(form)))
                 if self.path == '/api/register':
                     return self.send(200, installer.register(form))
-                jobs = {'/api/install': (installer.install, (form,)), '/api/update': (installer.update, (False,)),
+                if self.path in SETUP_STEPS:
+                    return self.send(200, installer.setup_step(lambda: SETUP_STEPS[self.path](installer, form)))
+                jobs = {'/api/install': (installer.install, (form,)), '/api/update': (installer.update, (False,)), '/api/extras': (installer.install_extras, (form.get('domains'),)),
                         '/api/uninstall': (installer.uninstall, (form.get('confirm'), form.get('reinstall')))}
                 if self.path not in jobs:
                     return self.send(404, {'error': 'אין'})

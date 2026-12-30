@@ -1,0 +1,4 @@
+# <integration> <commit on GitHub> <sha256 of its files, thirdparty.tree_digest>: public object ids, not secrets
+tuya_smart_ir_ac 42bbc8df64737413dfcfd72a5693544589cf681a c4db236319bfce4ad6f17be530ad56e6d0c7d728738d71b902cf2ad18d36eec6
+dreame_vacuum fb5d3754fa1cef4247f6506cae5dd6731cbf0477 2a18bb991944b327baa61301ae1402529bc1e855ce299c33da2554f94847ea97
+tadiran d1e48f1737f1a400b0dd3a55bb1b8a5943904d4c 93f7ccecf4a32c835f31391d96e82cea1a11c9fd3ba401c89703a403e9651bcc

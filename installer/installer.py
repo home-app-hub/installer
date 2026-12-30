@@ -21,10 +21,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import connect
 import integrations
+import rooms
+import thirdparty
+import tuya_ir
 
 SUPERVISOR = 'http://supervisor'
 HOUSE_DIR = '/homeassistant'
@@ -82,6 +87,7 @@ OWN_BACKUP = re.compile(r'^before-home-app(-update)?-\d{4}-\d{2}-\d{2}-\d{4}$') 
 KEPT_OWN_BACKUPS = 3
 PAGE_NAMES = Path(__file__).resolve().parent / 'pages.json'   # {"names": {page: Hebrew name}, "optIn": [pages offered unchecked]}
 PAGE_ID = re.compile(r'^[a-z0-9-]{1,40}$')
+FOLLOW = 'new-device-pages'   # in the owner's list of a house's pages: it also gets the page of each kind of device it connects later (setup_house.FOLLOW_PAGES)
 UNINSTALL_WORD = 'להסיר'   # typed by the owner before anything is removed
 # what an install adds besides the core's own files (.core-files.json): made by tools/setup_house.py or by hand in an install made the old way
 APP_PATHS = ('app_access_policy.json', '.core-files.json', '.core-update', '.core-backup', 'private', 'www/house/config.js', 'custom_components/app_access',
@@ -99,7 +105,7 @@ AUTOMATION_TOPICS = {
     'תזכורות והודעות': ('mdi:bell-ring', ('maintenance_reminders', 'maintenance_notification_action', 'notification_action_marks_read', 'remember_generic_reminders',
                                           'remember_generic_action', 'schedule_reminders', 'schedule_action')),
     'טלפונים וסוללות': ('mdi:cellphone-charging', ('house_low_battery',)),
-    'מערכת ותקינות': ('mdi:server', ('house_device_unavailable', 'house_weather_data', 'house_weather_watch', 'house_backup_old', 'house_backup_drive', 'house_disk_full', 'house_integration_retry', 'house_integration_broken',
+    'מערכת ותקינות': ('mdi:server', ('house_device_unavailable', 'house_weather_data', 'house_weather_watch', 'house_backup_old', 'house_backup_drive', 'house_disk_full', 'house_tv_wake', 'house_integration_retry', 'house_integration_broken',
                                             'house_sensor_stuck', 'house_access_denied')),
 }
 
@@ -196,7 +202,8 @@ def read_export(api):
         entities.append({'entity_id': e['entity_id'], 'platform': e.get('platform'), 'device_id': e.get('device_id'), 'area_id': e.get('area_id') or device.get('area_id'),
                          'disabled_by': e.get('disabled_by'), 'hidden_by': e.get('hidden_by'), 'config_entry_id': e.get('config_entry_id'),
                          'name': e.get('name') or e.get('original_name') or device.get('name_by_user') or device.get('name'),
-                         'device_name': device.get('name_by_user') or device.get('name')})
+                         'device_name': device.get('name_by_user') or device.get('name'), 'labels': e.get('labels') or [],
+                         'mac': sorted(value for kind, value in device.get('connections') or [] if kind == 'mac')})   # Wake-on-LAN of a network television
     config = api.ws('get_config')
     try:
         addons = [a['slug'] for a in api.ws('supervisor/api', endpoint='/addons', method='get')['addons']]
@@ -259,6 +266,8 @@ def make_brief(form, export, before):
     pages = form.get('pages')
     if pages is not None:
         brief['pages'] = with_needs(pages)
+    if form.get('followDevices'):
+        brief['followDevices'] = True
     return assigned_tracking(brief)
 
 
@@ -540,6 +549,8 @@ class Installer:
         self.updater = None   # tools/update_core.py of that version
         self.wanted_pages = None   # the pages the owner approved for this house, None when he listed none
         self.prepared = []   # what integrations.set_up did the last time
+        self.follow_devices = False   # the owner's list says this house gets the pages of devices it connects later
+        self.connector = connect.Connect(api)
 
     def say(self, text):
         self.log.append(self.redact(text))
@@ -855,7 +866,9 @@ class Installer:
             pages = (listed.get('pages') or {}).get(key)
         except ValueError:
             pass
-        self.wanted_pages = [p for p in pages if PAGE_ID.match(str(p))] if isinstance(pages, list) else None
+        listed_pages = [p for p in pages if PAGE_ID.match(str(p))] if isinstance(pages, list) else None
+        self.follow_devices = FOLLOW in (listed_pages or [])
+        self.wanted_pages = None if listed_pages is None else [p for p in listed_pages if p != FOLLOW]
         if self.enrolling() and not self.wanted_pages:
             return None
         version = None if own == 'hold' else own or (read('APPROVED') or '').strip()
@@ -996,7 +1009,7 @@ class Installer:
         """in a house that registered, the pages are the owner's choice, not the screen's"""
         if not self.enrolling():
             return form
-        return dict(form, pages=self.wanted_pages or (self.saved_brief() or {}).get('pages') or [])
+        return dict(form, pages=self.wanted_pages or (self.saved_brief() or {}).get('pages') or [], followDevices=self.follow_devices)
 
     def prepare(self):
         """the integrations the pages stand on, before the house is read (integrations.py); not on Shabbat"""
@@ -1045,8 +1058,9 @@ class Installer:
             result['problems'].append('אין אף טלפון: מתקינים את אפליקציית Home Assistant בכל טלפון ומתחברים')
         if not export['areas']:
             result['problems'].append('אין חדרים: מוסיפים ב-Home Assistant תחת הגדרות, אזורים')
-        loose = [e['name'] or e['entity_id'] for e in export['entities']
-                 if e['entity_id'].startswith('light.') and not (e['area_id'] or e['disabled_by'] or e['hidden_by'])]
+        owners = {e['device_id'] for e in export['entities'] if e['entity_id'].startswith(('camera.', 'vacuum.', 'lawn_mower.'))} - {None}
+        loose = [e['name'] or e['entity_id'] for e in export['entities']   # a camera's or a robot's own lights belong to its page, not to a room
+                 if e['entity_id'].startswith('light.') and e['device_id'] not in owners and not (e['area_id'] or e['disabled_by'] or e['hidden_by'])]
         if loose:
             result['problems'].append('אורות בלי חדר (משייכים ב-Home Assistant, תחת הגדרות, אזורים): ' + ', '.join(loose[:5]) + (' ועוד %d' % (len(loose) - 5) if len(loose) > 5 else ''))
         if not any(e['platform'] == 'jewish_calendar' for e in export['entities']):
@@ -1097,12 +1111,21 @@ class Installer:
         return [named.get(page, page) for page in self.approved_pages(brief)
                 if page in can_have and page not in built and (page != 'tracking' or tracked)]
 
-    def tell_skipped(self, skipped, version):
+    def offered(self, left_out=None):
+        """for the owner's fleet page: the pages this version knows (so that he can choose a new one), and, after a build, those the house could have and was not given"""
+        catalog = json.loads(PAGE_NAMES.read_text(encoding='utf-8'))
+        said = {'offered': catalog['names']}
+        if left_out is not None:
+            built = set(self.built_pages())
+            said['available'] = [p for p in catalog['names'] if p not in left_out and p not in built and p not in catalog['optIn']]
+        return said
+
+    def tell_skipped(self, skipped, version, left_out=None):
         """says on the screen, and to the owner's fleet page, which approved pages are not in the house ('' clears what was said before)"""
         text = '; '.join('%s: %s' % item for item in skipped.items())
         if text:
             self.say('עמודים שאושרו ולא נכנסו. ' + text)
-        self.updater.report(self.settings(), {'status': 'current', 'installed': version, 'left_out': text})
+        self.updater.report(self.settings(), {'status': 'current', 'installed': version, 'left_out': text, **self.offered(left_out)})
 
     def new_configuration(self, needed):
         """-> (configuration.yaml as it is, as it should be), both bytes"""
@@ -1228,7 +1251,7 @@ class Installer:
                 self.notify('עדכון שנקטע הוחזר, אבל Home Assistant לא תקין: %s' % self.redact(str(error)))
         snapshot.close()
 
-    def guarded(self, change, roots=SNAPSHOT_ROOTS):
+    def guarded(self, change, roots=SNAPSHOT_ROOTS, report=True):
         """runs change() (-> whether a restart is needed), restarts and checks the house; whatever fails, every file goes back to what it was"""
         snapshot = Snapshot(self.house, self.data / 'snapshot', roots)
         written, restarted, before = None, False, self.installed_version()
@@ -1248,11 +1271,59 @@ class Installer:
                     self.restart_and_check()
                 except Exception as again:
                     reason += ' | וגם אחרי ההחזרה: %s' % self.redact(str(again))
-            if self.updater:
+            if self.updater and report:
                 self.updater.report(self.settings(), {'status': 'failed', 'installed': self.installed_version() or '', 'before': before or '', 'approved': self.pin,
                                                   'reason': reason[:300], 'message': 'ההתקנה או העדכון נכשלו והבית הוחזר'})
             raise Problem('%s. הבית הוחזר למצב שלפני' % reason)
         snapshot.succeeded()
+
+    # ---------- the devices and rooms of the house, before and after an install ----------
+
+    def setup_step(self, work):
+        """one request of the screen: never on Shabbat or a holiday, never while a job runs"""
+        if self.api.state(SHABBAT) == 'on':
+            raise Problem('שבת או חג: לא עכשיו')
+        if self.status == 'running':
+            raise Problem('פעולה אחרת רצה עכשיו')
+        try:
+            return work()
+        except (connect.Refused, rooms.Refused) as refused:
+            raise Problem(str(refused))
+
+    def setup_overview(self):
+        """what can be done for the devices of this house: integrations to add, things found on the network, rooms"""
+        configured = integrations.configured(self.api)
+        extras = thirdparty.listing(self.house)
+        absent = {e['domain'] for e in extras if e['state'] == 'absent'}
+        return {'extras': extras, 'found': self.connector.discovered(), 'rooms': rooms.read(self.api),
+                'connect': [{'domain': d, 'name': name, 'needs': needs, 'configured': d in configured, 'missing': d in absent} for d, (name, needs, _) in connect.DOMAINS.items()]}
+
+    def install_extras(self, domains):
+        """the chosen integrations of other people, at their pinned versions: all are downloaded and checked first, then written, checked and loaded by one restart"""
+        if self.api.state(SHABBAT) == 'on':
+            raise Problem('שבת או חג: לא מתקינים עכשיו')
+        if not isinstance(domains, list) or any(d not in thirdparty.CATALOG for d in domains):
+            raise Problem('אינטגרציה לא מוכרת')
+        chosen = [d for d in thirdparty.CATALOG if d in domains and thirdparty.state_of(self.house, d) in ('absent', 'outdated')]
+        if not chosen:
+            return self.say('אין מה להתקין: האינטגרציות שנבחרו כבר בבית')
+        files = {}
+        try:
+            for domain in chosen:
+                self.say('מוריד ובודק: %s' % thirdparty.CATALOG[domain]['name'])
+                files[domain] = thirdparty.fetch(domain)
+        except (thirdparty.Refused, OSError, zipfile.BadZipFile) as error:
+            raise Problem('לא הותקן כלום: %s' % error)
+        self.backup('before-home-app')
+
+        def change():
+            for domain, content in files.items():
+                thirdparty.write(self.house, domain, content)
+            self.check_configuration()
+            return True
+
+        self.guarded(change, SNAPSHOT_ROOTS + tuple('custom_components/' + d for d in chosen), report=False)
+        self.say('נוספו לבית: %s. אפשר לחבר אותן עכשיו' % ', '.join(thirdparty.CATALOG[d]['name'] for d in chosen))
 
     def install(self, form):
         if self.api.state(SHABBAT) == 'on':
@@ -1299,7 +1370,7 @@ class Installer:
         self.music_addon()
         self.automatic_backup()
         self.drive_backup()
-        self.tell_skipped(self.skipped_pages(report.get('left_out', {}), brief), version)
+        self.tell_skipped(self.skipped_pages(report.get('left_out', {}), brief), version, report.get('left_out', {}))
         self.tell_unprepared()
         self.say('הותקן. אפשר לפתוח את הדשבורד מהתפריט של Home Assistant')
 
@@ -1398,7 +1469,7 @@ class Installer:
             self.say('הגיבוי האוטומטי לא הופעל, אפשר להפעיל אותו בעמוד הגיבויים: %s' % error)
 
     def attempt(self, version):
-        return json.dumps([version, self.wanted_pages])
+        return json.dumps([version, self.wanted_pages] + ([FOLLOW] if self.follow_devices else []))
 
     def waiting_to_install(self):
         return self.enrolling() and self.enrollment() is not None and not self.saved_brief() and not (self.data / 'uninstalled').is_file()
@@ -1452,6 +1523,9 @@ class Installer:
         brief = self.saved_brief()
         if self.enrolling() and self.wanted_pages:
             had = 'tracking' in (brief.get('pages') or [])   # a house that has the page keeps it
+            brief.pop('followDevices', None)
+            if self.follow_devices:
+                brief['followDevices'] = True
             brief['pages'] = with_needs(self.wanted_pages)
             if not had:
                 brief = assigned_tracking(brief)
@@ -1518,7 +1592,9 @@ class Installer:
         if applied or not changed:   # devices that could not be built yet stay new, so they are tried again
             self.keep_export()
         if applied:
-            self.tell_skipped(self.skipped_pages(left_out, brief), version)   # the owner's fleet page and the screen follow what the house got now
+            self.tell_skipped(self.skipped_pages(left_out, brief), version, left_out)   # the owner's fleet page and the screen follow what the house got now
+        elif newer:   # a new version may know new pages
+            self.updater.report(self.settings(), {'status': 'current', 'installed': version, **self.offered()})
         self.music_addon()
         self.drive_backup()
         return None
