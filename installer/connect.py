@@ -1,21 +1,29 @@
 """Connects the devices of a house from the installer's screen, by walking Home Assistant's own setup forms: what the integration asks is what the person sees,
 with Home Assistant's own Hebrew texts. What the person types (passwords, keys, SMS codes) goes straight to Home Assistant: it is never written or logged here."""
+import json
 import re
+from pathlib import Path
 
 FLOWS = '/core/api/config/config_entries/flow'
 TIMEOUT = 180   # pairing waits for a person in front of a television
 SECRET_NAME = re.compile(r'pass|secret|token|key|otp|pin|code', re.I)
 
-# domain -> (Hebrew name, what the person needs before starting, proposals for fields; the person can change them)
-DOMAINS = {
-    'reolink': ('מצלמות Reolink', 'שם משתמש וסיסמה של המצלמות', {'username': 'admin'}),
-    'webostv': ('טלוויזיית LG', 'הטלוויזיה דלוקה, ומאשרים על המסך שלה', {}),
-    'samsungtv': ('טלוויזיית Samsung', 'הטלוויזיה דלוקה, ומאשרים על המסך שלה', {}),
-    'androidtv_remote': ('Android TV', 'הטלוויזיה דלוקה, ומקלידים את הקוד שמופיע על המסך שלה', {}),
-    'dreame_vacuum': ('שואב רובוטי Dreame', 'המשתמש והסיסמה של אפליקציית Dreamehome', {'country': 'sg'}),
-    'tadiran': ('מזגני תדיראן', 'הטלפון שרשום באפליקציה (עם +972) וקוד שיגיע ב-SMS', {}),
-    'tuya_smart_ir_ac': ('מזגנים בשלט Tuya', 'Access ID ו-Access Secret מפרויקט ב-iot.tuya.com', {'country': 'eu'}),
-}
+
+def kinds_file():
+    """the app's one list of the kinds of devices (www/app-device-kinds.js): beside this file in the published add-on, in www/ of a checkout"""
+    here = Path(__file__).resolve()
+    beside = here.with_name('app-device-kinds.js')
+    return beside if beside.is_file() else here.parent.parent / 'www' / 'app-device-kinds.js'
+
+
+def offered():
+    """domain -> (Hebrew name, what the person needs before starting, proposals for fields; the person can change them), of the kinds the installer offers"""
+    text = kinds_file().read_text(encoding='utf-8')
+    kinds = json.loads(text[text.index('{'):text.rindex('}') + 1])['kinds']
+    return {k['domain']: (k['name'], k.get('needs', ''), k.get('propose', {})) for k in kinds if k.get('installer')}
+
+
+DOMAINS = offered()
 
 
 class Refused(Exception):
