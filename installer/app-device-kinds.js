@@ -24,5 +24,5 @@ self.APP_DEVICE_KINDS = {
     {"domain": "tadiran", "name": "מזגני תדיראן", "needs": "הטלפון שרשום באפליקציה (עם +972) וקוד שיגיע ב-SMS", "installer": true},
     {"domain": "tuya_smart_ir_ac", "name": "מזגנים בשלט Tuya", "needs": "Access ID ו-Access Secret מפרויקט ב-iot.tuya.com", "propose": {"country": "eu"}, "installer": true}
   ],
-  "pages": {"camera": "cameras", "light": "lights", "switch": "rooms", "climate": "climate", "media_player": "media", "remote": "tv-remote", "vacuum": "vacuum", "cover": "covers"}
+  "pages": {"camera": "cameras", "light": "lights", "switch": "devices", "climate": "climate", "media_player": "media", "remote": "tv-remote", "vacuum": "vacuum", "cover": "covers"}
 };

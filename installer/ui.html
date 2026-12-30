@@ -10,7 +10,7 @@
 @media (prefers-color-scheme:light){:root{--from:#F2F2F7;--to:#E5E5EA;--card:rgba(255,255,255,.82);--line:rgba(0,0,0,.08);--field:rgba(0,0,0,.04);
   --text:#000;--soft:rgba(60,60,67,.68);--accent:#007AFF;--ok:#248A3D;--warn:#B25000;--bad:#D70015;--option:#fff;color-scheme:light}}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-body{min-height:100dvh;color:var(--text);font:500 15px/1.5 'Fredoka','Heebo',system-ui,sans-serif;
+body{overflow-wrap:anywhere;min-height:100dvh;color:var(--text);font:500 15px/1.5 'Fredoka','Heebo',system-ui,sans-serif;
   background:radial-gradient(900px 600px at 100% -10%,rgba(10,132,255,.14),transparent 60%),linear-gradient(180deg,var(--from),var(--to)) fixed}
 main{max-width:560px;margin:0 auto;padding:18px 14px 48px}
 h1{font-size:25px;font-weight:800;text-align:center;letter-spacing:-.3px;margin-bottom:14px}
@@ -600,15 +600,16 @@ const fieldsOf = fields => {
 };
 
 // one step of Home Assistant's own form, drawn in place; the next step replaces it
-function drawStep(box, step) {
+// typed: what was just sent, so a refused form comes back filled
+function drawStep(box, step, typed = {}) {
   const parts = [make('b', {textContent: step.title}), step.text ? para(step.text, 'soft') : '', ...step.errors.map(e => para(e, 'bad'))];
-  const send = body => call('api/connect/step', Object.assign({flow_id: step.flow_id}, body)).then(next => drawStep(box, next));
+  const send = body => call('api/connect/step', Object.assign({flow_id: step.flow_id}, body)).then(next => drawStep(box, next, next.errors.length ? body.values : {}));
   if (step.kind === 'create_entry') parts.push(para('✓ חובר', 'ok'), act('לרענן את הרשימה', drawSetup));
   else if (step.kind === 'menu') parts.push(...step.choices.map(([value, label]) => act(label, () => send({choice: value}))));
   else if (step.kind === 'form') {
-    const form = fieldsOf(step.fields);
+    const form = fieldsOf(step.fields.map(f => f.name in typed ? Object.assign({}, f, {default: typed[f.name]}) : f));
     parts.push(...form.nodes, act('להמשיך', () => send({values: form.read()}), ''));
-  }
+  } else parts.push(act('לרענן את הרשימה', drawSetup));
   box.replaceChildren(...parts);
 }
 
@@ -665,8 +666,10 @@ function roomsPart() {
   });
   const newOnes = () => extra.value.split(',').map(n => n.trim()).filter(Boolean);
   extra.onchange = () => selects.forEach(([, node]) => {   // a room typed now can be chosen at once
+    const chosen = node.value;
     [...node.options].filter(o => o.value.startsWith('new:')).forEach(o => o.remove());
     node.append(...newOnes().map(n => make('option', {value: 'new:' + n, textContent: n + ' (חדש)'})));
+    node.value = [...node.options].some(o => o.value === chosen) ? chosen : '';
   });
   return part('חדרים', para(areas.length ? 'יש היום: ' + areas.map(a => a.name).join(', ') : 'עוד אין חדרים.', 'soft'), field('להוסיף חדרים', extra),
     ...selects.length ? [para('מכשירים בלי חדר. מה שזוהה לפי השם כבר מסומן, לעבור ולאשר:', 'soft'), ...selects.map(([d, node]) => field(d.name, node))] : [],
