@@ -1666,13 +1666,19 @@ def put_in_place(temporary, path):
 
 
 def load_module(path):
-    """the module as it is in the core now (never a cached older one)"""
+    """the module as it is in the core now (never a cached older one), with the modules that sit beside it"""
     spec = importlib.util.spec_from_file_location('core_' + path.stem, path)
     module = importlib.util.module_from_spec(spec)
     previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    before, folder = set(sys.modules), str(path.parent)
+    sys.path.insert(0, folder)   # policy.py of the gateway imports its neighbour
     try:
         spec.loader.exec_module(module)
     finally:
+        sys.path.remove(folder)
+        for name in set(sys.modules) - before:
+            if str(Path(getattr(sys.modules[name], '__file__', None) or '').parent) == folder:
+                del sys.modules[name]   # the next load reads the core's file of then
         sys.dont_write_bytecode = previous
     return module
 
