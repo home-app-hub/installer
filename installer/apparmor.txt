@@ -1,0 +1,35 @@
+#include <tunables/global>
+
+profile home_app_installer flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  signal,
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network netlink raw,
+  network unix stream,
+
+  # read and run what the image holds, write nothing of it
+  / r,
+  /** r,
+  /bin/** rix,
+  /sbin/** rix,
+  /usr/** mrix,
+  /lib/** mr,
+  /app/** r,
+
+  /dev/null rw,
+  /dev/urandom r,
+  /dev/tty rw,
+
+  # the only places written: the house's configuration, the add-on's own data, temporary files
+  /homeassistant/** rwkl,
+  /data/** rwkl,
+  /tmp/** rwkl,
+  # the music add-on's own folder, built by Supervisor
+  /addons/ r,
+  /addons/song_downloader/** rwkl,
+  /addons/song_downloader/ rw,
+}
